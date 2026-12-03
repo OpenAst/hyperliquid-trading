@@ -48,25 +48,43 @@ impl OrderBook {
         break;
       }
 
-      // We'll implement the actual trade here.
-      let queue = self.asks.get_mut(&best_ask);
+      let is_queue_empty = {
+          let queue = self.asks.get_mut(&best_ask);
 
-      let Some(queue) = queue else {
-        break;
-      }
-      let should_remove = {
+          let Some(queue) = queue else {
+            break;
+          };
 
-        let Some(resting) = queue.front_mut() else {
-          break;
-        }
+          
+          let should_remove = {
 
-        let fill_quantity = incoming.quantity.min(resting.quantity);
+            let Some(resting) = queue.front_mut() else {
+              break;
+            };
 
-        incoming.quantity -= fill_quantity;
-        resting.quantity -= fill_quantity;
+            let fill_quantity = incoming.quantity.min(resting.quantity);
 
-        resting.quantity == 0
+            incoming.quantity -= fill_quantity;
+            resting.quantity -= fill_quantity;
+
+            resting.quantity == 0
+          };
+
+
+          if should_remove {
+            queue.pop_front();
+          }
+
+          queue.is_empty()
       };
+      
+      if is_queue_empty {
+        self.asks.remove(&best_ask);
+      }
+      
+    }
+    if incoming.quantity > 0 {
+        self.add_buy_order(incoming);
     }
   }
 }

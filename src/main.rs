@@ -10,23 +10,17 @@ fn main() {
   let order_a = Order {
     id: 1,
     price: 100,
-    quantity: 3,
+    quantity: 5,
   };
 
   let order_b = Order {
     id: 2,
-    price: 100,
-    quantity: 5,
+    price: 105,
+    quantity: 8,
   };
 
   book.add_sell_order(order_a);
-  book.add_sell_order(order_b);
-
-  book.add_buy_order(Order {
-    id: 3,
-    price: 99,
-    quantity: 4,
-  });
+  book.match_buy_order(order_b);
 
   println!("Best ask: {:?}", book.best_ask());
   println!("Best bid: {:?}", book.best_bid());
