@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::order::Order;
+use crate::order::{Order, Trade};
 
 pub struct OrderBook {
   pub bids: BTreeMap<u64, VecDeque<Order>>,
   pub asks: BTreeMap<u64, VecDeque<Order>>,
+  pub trades: Vec<Trade>,
 }
 
 
@@ -13,6 +14,7 @@ impl OrderBook {
     Self {
       bids: BTreeMap::new(),
       asks: BTreeMap::new(),
+      trades: Vec::new(),
     }
   }
 
@@ -64,6 +66,15 @@ impl OrderBook {
 
             let fill_quantity = incoming.quantity.min(resting.quantity);
 
+            let trade = Trade {
+              maker_order_id: resting.id,
+              taker_order_id: incoming.id,
+              price: resting.price,
+              quantity: fill_quantity,
+            };
+
+            self.trades.push(trade);
+
             incoming.quantity -= fill_quantity;
             resting.quantity -= fill_quantity;
 
@@ -85,6 +96,62 @@ impl OrderBook {
     }
     if incoming.quantity > 0 {
         self.add_buy_order(incoming);
+    }
+  }
+
+  pub fn match_sell_order(&mut self, mut incoming: Order) {
+    while incoming.quantity > 0 {
+      let Some(best_bid) = self.best_bid() else {
+        break;
+      };
+
+      if best_bid < incoming.price {
+        break;
+      }
+
+      let is_queue_empty = {
+       
+        let Some(queue) = self.bids.get_mut(&best_bid) else {
+          break;
+        };
+
+        let should_remove = {
+          let Some(resting) = queue.front_mut() else {
+            break;
+          };
+
+          let fill_quantity = incoming.quantity.min(resting.quantity);
+
+          let trade = Trade {
+            maker_order_id: resting.id,
+            taker_order_id: incoming.id,
+            price: resting.price,
+            quantity: fill_quantity,
+          };
+
+          self.trades.push(trade);
+          
+          incoming.quantity -= fill_quantity;
+          resting.quantity -= fill_quantity;
+
+          resting.quantity == 0
+        };
+
+        if should_remove {
+          queue.pop_front();
+        }
+
+        queue.is_empty()
+      };
+
+      if is_queue_empty {
+        self.bids.remove(&best_bid);
+      }
+     
+    }
+
+    if incoming.quantity > 0 {
+      self.add_sell_order(incoming);
     }
   }
 }
