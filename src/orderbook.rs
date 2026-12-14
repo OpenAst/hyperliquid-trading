@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::order::{Order, Trade};
 
 pub struct OrderBook {
-  pub bids: BTreeMap<u64, VecDeque<Order>>,
-  pub asks: BTreeMap<u64, VecDeque<Order>>,
-  pub trades: Vec<Trade>,
+  bids: BTreeMap<u64, VecDeque<Order>>,
+  asks: BTreeMap<u64, VecDeque<Order>>,
+  trades: Vec<Trade>,
 }
 
 
@@ -38,6 +38,18 @@ impl OrderBook {
 
   pub fn best_bid(&self) -> Option<u64> {
     self.bids.last_key_value().map(|(price, _)| *price)
+  }
+
+  pub fn bids(&self) -> &BTreeMap<u64, VecDeque<Order>> {
+    &self.bids
+  }
+
+  pub fn asks(&self) -> &BTreeMap<u64, VecDeque<Order>> {
+    &self.asks
+  }
+
+  pub fn trades(&self) -> &[Trade] {
+    &self.trades
   }
 
   pub fn match_buy_order(&mut self, mut incoming: Order) {
@@ -152,6 +164,55 @@ impl OrderBook {
 
     if incoming.quantity > 0 {
       self.add_sell_order(incoming);
+    }
+  }
+
+  pub fn cancel_order(&mut self, order_id: u64, price: u64, is_buy: bool) -> bool {
+    if is_buy {
+
+      let removed = {
+        let Some(queue) = self.bids.get_mut(&price) else {
+          return false;
+        };
+
+        let len = queue.len();
+
+        queue.retain(|order| order.id != order_id);
+
+        let removed = queue.len() < len;
+
+        let is_empty = queue.is_empty();
+
+        (removed, is_empty)
+      };
+
+      let (removed, is_empty) = removed;
+
+      if is_empty {
+        self.bids.remove(&price);
+      }
+
+      removed
+
+    } else {
+      let (removed, is_empty) = {
+        let Some(queue) = self.asks.get_mut(&price) else {
+          return false;
+        };
+
+        let len = queue.len();
+
+        queue.retain(|order| order.id != order_id);
+
+        (queue.len() < len, queue.is_empty())
+
+      };
+      
+      if is_empty {
+        self.asks.remove(&price);
+      }
+
+      removed
     }
   }
 }

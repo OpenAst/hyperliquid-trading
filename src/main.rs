@@ -15,13 +15,13 @@ fn main() {
 
   let order_b = Order {
     id: 2,
-    price: 100,
+    price: 101,
     quantity: 5,
   };
 
   let order_c = Order {
     id: 3,
-    price: 102,
+    price: 99,
     quantity: 4,
   };
 
@@ -31,20 +31,42 @@ fn main() {
     quantity: 10
   };
 
+  let order_e = Order {
+    id: 5,
+    price: 100,
+    quantity: 10,
+  };
+
   book.add_sell_order(order_a);
   book.add_sell_order(order_b);
   book.add_sell_order(order_c);
-  book.match_buy_order(order_d);
+  book.add_buy_order(
+    Order {id: 6, price: 102, quantity: 7,}
+  );
+
+  book.add_buy_order(
+    Order {id: 7, price: 100, quantity: 4,}
+  );
+
+  book.match_sell_order(order_d);
   
+
+  let sell_order = book.match_sell_order(order_e);
+
+  let cancelled = book.cancel_order(3, 99, false);
+
+  println!("Order cancelled: {}", cancelled);
+
+  println!("The sell order: {:#?}", sell_order);
 
   println!("Best ask: {:?}", book.best_ask());
   println!("Best bid: {:?}", book.best_bid());
 
-  println!("{:#?}", book.bids);
+  println!("{:#?}", book.bids());
 
-  println!("{:#?}", book.asks);
+  println!("{:#?}", book.asks());
   println!("HyperLiquid Trading Engine");
-  println!("Order book initialized: {}", book.asks.len());
+  println!("Order book initialized: {}", book.asks().len());
 
-  println!("Trades executed: {:#?}", book.trades);
+  println!("Trades executed: {:#?}", book.trades());
 }
