@@ -19,6 +19,10 @@ impl OrderBook {
   }
 
   pub fn add_sell_order(&mut self, order: Order) {
+    if order.quantity == 0 {
+      return;
+    }
+
     self.asks
       .entry(order.price)
       .or_default()
@@ -26,6 +30,10 @@ impl OrderBook {
   }
 
   pub fn add_buy_order(&mut self, order: Order) {
+    if order.quantity == 0 {
+      return;
+    }
+
     self.bids
       .entry(order.price)
       .or_default()
@@ -53,6 +61,11 @@ impl OrderBook {
   }
 
   pub fn match_buy_order(&mut self, mut incoming: Order) {
+
+    if incoming.quantity == 0 {
+      return;
+    }
+
     while incoming.quantity > 0 {
       let Some(best_ask) = self.best_ask() else {
         break;
@@ -112,6 +125,10 @@ impl OrderBook {
   }
 
   pub fn match_sell_order(&mut self, mut incoming: Order) {
+    if incoming.quantity == 0 {
+      return;
+    }
+    
     while incoming.quantity > 0 {
       let Some(best_bid) = self.best_bid() else {
         break;
@@ -214,5 +231,17 @@ impl OrderBook {
 
       removed
     }
+  }
+
+  pub fn is_crossed(&self) -> bool {
+    let Some(best_bid) = self.best_bid() else {
+      return false;
+    };
+    
+    let Some(best_ask) = self.best_ask() else {
+      return false;
+    };
+    
+    best_bid >= best_ask
   }
 }

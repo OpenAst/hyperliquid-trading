@@ -1,8 +1,6 @@
-mod order;
-mod orderbook;
+use hyperliquid_trading::order::Order;
+use hyperliquid_trading::orderbook::OrderBook;
 
-use orderbook::OrderBook;
-use order::Order;
 
 fn main() {
   let mut book = OrderBook::new();
@@ -48,12 +46,15 @@ fn main() {
     Order {id: 7, price: 100, quantity: 4,}
   );
 
-  book.match_sell_order(order_d);
+  book.match_buy_order(order_d);
   
 
   let sell_order = book.match_sell_order(order_e);
 
   let cancelled = book.cancel_order(3, 99, false);
+
+
+  println!("The book is crossed: {}", book.is_crossed());
 
   println!("Order cancelled: {}", cancelled);
 
