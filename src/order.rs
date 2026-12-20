@@ -14,4 +14,14 @@ pub struct Trade {
   pub quantity: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum OrderSide {
+  Buy, 
+  Sell,
+}
 
+#[derive(Clone, Copy)]
+pub struct OrderLocation {
+  pub side: OrderSide,
+  pub price: u64,
+}

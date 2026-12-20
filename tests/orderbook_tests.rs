@@ -219,7 +219,7 @@ fn test_cancel_existing_order() {
     quantity: 5,
   });
 
-  let cancelled = book.cancel_order(1, 100, true);
+  let cancelled = book.cancel_order(1);
 
   assert_eq!(cancelled, true);
   assert_eq!(book.best_bid(), None);
@@ -235,7 +235,7 @@ fn test_cancel_nonexistent_order() {
         quantity: 5,
     });
 
-    let cancelled = book.cancel_order(99, 100, true);
+    let cancelled = book.cancel_order(99);
 
     assert_eq!(cancelled, false);
     assert_eq!(book.best_bid(), Some(100));
@@ -269,7 +269,7 @@ fn test_cancel_one_order_at_shared_price() {
       quantity: 9,
     });
 
-    let cancelled = book.cancel_order(1, 100, true);
+    let cancelled = book.cancel_order(1);
 
     assert_eq!(cancelled, true);
     assert_eq!(book.best_bid(), Some(100));
@@ -293,7 +293,7 @@ fn test_cancel_last_order_at_price_level() {
         quantity: 8,
     });
 
-    let cancelled = book.cancel_order(1, 100, true);
+    let cancelled = book.cancel_order(1,);
 
     assert_eq!(cancelled, true);
     assert_eq!(book.bids().contains_key(&100), false);
@@ -390,4 +390,223 @@ fn test_zero_quantity_sell_order() {
 
   assert_eq!(book.asks().contains_key(&100), false);
   assert_eq!(book.best_ask(), None);
+}
+
+#[test]
+fn test_duplicate_order_id_rejected() {
+  let mut book = OrderBook::new();
+
+  book.add_buy_order(Order {
+    id: 1,
+    price: 100,
+    quantity: 5,
+  });
+
+  book.add_buy_order(Order {
+    id: 1,
+    price: 105,
+    quantity: 4,
+  });
+
+  assert_eq!(book.bids().get(&100).unwrap().len(), 1);
+  assert_eq!(book.bids().contains_key(&105), false);
+}
+
+#[test]
+fn test_duplicate_order_id_across_sides() {
+  let mut book = OrderBook::new();
+
+  book.add_buy_order(Order {
+    id: 1,
+    price: 100,
+    quantity: 5,
+  });
+
+  book.add_sell_order(Order {
+    id: 1,
+    price: 110,
+    quantity: 8,
+  });
+
+  assert_eq!(book.bids().contains_key(&100), true);
+  assert_eq!(book.asks().contains_key(&110), false);
+}
+
+#[test]
+fn test_order_id_not_reusable_after_complete_fill() {
+    let mut book = OrderBook::new();
+
+    // Resting sell order with ID 1
+    book.add_sell_order(Order {
+        id: 1,
+        price: 100,
+        quantity: 5,
+    });
+
+    // Incoming buy order completely fills it
+    book.match_buy_order(Order {
+        id: 2,
+        price: 100,
+        quantity: 5,
+    });
+
+    // Reuse ID 1 for a new buy order
+    book.add_buy_order(Order {
+        id: 1,
+        price: 95,
+        quantity: 3,
+    });
+
+    assert_eq!(book.asks().contains_key(&100), false);
+    assert_eq!(book.bids().contains_key(&95), false);
+}
+
+#[test]
+fn test_order_id_not_reusable_after_cancellation() {
+    let mut book = OrderBook::new();
+
+    book.add_buy_order(Order {
+        id: 1,
+        price: 100,
+        quantity: 5,
+    });
+
+    let cancelled = book.cancel_order(1);
+
+    assert_eq!(cancelled, true);
+
+    book.add_sell_order(Order {
+        id: 1,
+        price: 110,
+        quantity: 3,
+    });
+
+    assert_eq!(book.asks().contains_key(&110), false);
+}
+
+#[test]
+fn test_order_id_retained_after_partial_fill() {
+    let mut book = OrderBook::new();
+
+    book.add_sell_order(Order {
+        id: 1,
+        price: 100,
+        quantity: 5,
+    });
+
+    book.match_buy_order(Order {
+        id: 2,
+        price: 100,
+        quantity: 2,
+    });
+
+    // Attempt to reuse ID 1 while 3 units are still resting.
+    book.add_buy_order(Order {
+        id: 1,
+        price: 95,
+        quantity: 4,
+    });
+
+    assert_eq!(book.asks().get(&100).unwrap()[0].quantity, 3);
+    assert_eq!(book.bids().contains_key(&95), false);
+}
+
+#[test]
+fn test_order_id_cancellation_failed_duplicate_test() {
+  let mut book = OrderBook::new();
+
+  book.add_buy_order(Order {
+    id: 1,
+    price: 100,
+    quantity: 9,
+  });
+
+  let cancelled = book.cancel_order(99);
+  
+  assert_eq!(cancelled, false);
+
+  book.add_sell_order(Order {
+    id: 1,
+    price: 103,
+    quantity: 7
+  });
+
+  assert_eq!(book.asks().contains_key(&103), false);
+}
+
+#[test]
+fn test_incoming_order_id_not_reusable_after_complete_fill() {
+    let mut book = OrderBook::new();
+
+    book.add_sell_order(Order {
+        id: 1,
+        price: 100,
+        quantity: 5,
+    });
+
+    // ID 2 is completely filled immediately.
+    book.match_buy_order(Order {
+        id: 2,
+        price: 100,
+        quantity: 5,
+    });
+
+    // Try to reuse ID 2.
+    book.add_buy_order(Order {
+        id: 2,
+        price: 95,
+        quantity: 3,
+    });
+
+    assert_eq!(book.bids().contains_key(&95), false);
+}
+
+#[test]
+fn test_partially_filled_incoming_order_can_be_cancelled() {
+    let mut book = OrderBook::new();
+
+    book.add_sell_order(Order {
+        id: 1,
+        price: 100,
+        quantity: 5,
+    });
+
+    book.match_buy_order(Order {
+        id: 2,
+        price: 100,
+        quantity: 8,
+    });
+
+    // 5 units were filled; 3 units remain resting.
+    assert_eq!(book.best_bid(), Some(100));
+    assert_eq!(book.bids().get(&100).unwrap()[0].quantity, 3);
+
+    let cancelled = book.cancel_order(2);
+
+    assert_eq!(cancelled, true);
+    assert_eq!(book.best_bid(), None);
+}
+
+#[test]
+fn test_duplicate_sell_order_does_not_corrupt_existing_buy_order() {
+    let mut book = OrderBook::new();
+
+    book.add_buy_order(Order {
+        id: 1,
+        price: 100,
+        quantity: 5,
+    });
+
+    // Attempt to reuse ID 1 on the sell side.
+    book.add_sell_order(Order {
+        id: 1,
+        price: 110,
+        quantity: 3,
+    });
+
+    // The original buy order should still be cancellable.
+    assert_eq!(book.cancel_order(1), true);
+
+    assert_eq!(book.best_bid(), None);
+    assert_eq!(book.asks().contains_key(&110), false);
 }

@@ -51,7 +51,7 @@ fn main() {
 
   let sell_order = book.match_sell_order(order_e);
 
-  let cancelled = book.cancel_order(3, 99, false);
+  let cancelled = book.cancel_order(3);
 
 
   println!("The book is crossed: {}", book.is_crossed());
