@@ -1,4 +1,4 @@
-use hyperliquid_trading::order::Order;
+use hyperliquid_trading::order::{Order, OrderSide};
 use hyperliquid_trading::orderbook::OrderBook;
 
 #[test]
@@ -609,4 +609,126 @@ fn test_duplicate_sell_order_does_not_corrupt_existing_buy_order() {
 
     assert_eq!(book.best_bid(), None);
     assert_eq!(book.asks().contains_key(&110), false);
+}
+
+#[test]
+fn test_mid_price() {
+  let mut book = OrderBook::new();
+
+  book.add_buy_order(Order {
+    id: 1,
+    price: 100,
+    quantity: 5,
+  });
+
+  book.add_sell_order(Order {
+    id: 2,
+    price: 105,
+    quantity: 7,
+  });
+
+  book.add_buy_order(Order {
+    id: 3,
+    price: 90,
+    quantity: 5,
+  });
+
+  assert_eq!(book.mid_price(), Some(102.5));
+}
+
+#[test]
+fn test_mid_price_empty_book() {
+    let book = OrderBook::new();
+
+    assert_eq!(book.mid_price(), None);
+}
+
+#[test]
+fn test_quantity_at_buy_price() {
+    let mut book = OrderBook::new();
+
+    book.add_buy_order(Order {
+        id: 1,
+        price: 100,
+        quantity: 5,
+    });
+
+    book.add_buy_order(Order {
+        id: 2,
+        price: 100,
+        quantity: 3,
+    });
+
+    book.add_buy_order(Order {
+        id: 3,
+        price: 100,
+        quantity: 7,
+    });
+
+    assert_eq!(book.quantity_at_price(100, OrderSide::Buy), 15);
+}
+
+#[test]
+fn test_quantity_at_sell_price() {
+    let mut book = OrderBook::new();
+
+    book.add_sell_order(Order {
+        id: 4,
+        price: 105,
+        quantity: 4,
+    });
+
+    book.add_sell_order(Order {
+        id: 5,
+        price: 105,
+        quantity: 6,
+    });
+
+    assert_eq!(book.quantity_at_price(105, OrderSide::Sell), 10);
+}
+
+#[test]
+fn test_quantity_at_nonexistent_price() {
+    let book = OrderBook::new();
+
+    assert_eq!(book.quantity_at_price(100, OrderSide::Buy), 0);
+    assert_eq!(book.quantity_at_price(105, OrderSide::Sell), 0);
+}
+
+#[test]
+fn test_bid_depth() {
+    let mut book = OrderBook::new();
+
+    book.add_buy_order(Order { id: 1, price: 100, quantity: 5 });
+    book.add_buy_order(Order { id: 2, price: 100, quantity: 3 });
+    book.add_buy_order(Order { id: 3, price: 95, quantity: 10 });
+    book.add_buy_order(Order { id: 4, price: 90, quantity: 15 });
+
+    assert_eq!(
+        book.bid_depth(),
+        vec![
+          (100, 8),
+          (95, 10),
+          (90, 15),
+        ]
+    );
+}
+
+#[test]
+fn test_ask_depth() {
+    let mut book = OrderBook::new();
+
+    book.add_sell_order(Order { id: 1, price: 105, quantity: 4 });
+    book.add_sell_order(Order { id: 2, price: 105, quantity: 6 });
+    book.add_sell_order(Order { id: 3, price: 110, quantity: 8 });
+    book.add_sell_order(Order { id: 4, price: 115, quantity: 12 });
+
+    assert_eq!(
+        book.ask_depth(),
+        vec![
+            (105, 10),
+            (110, 8),
+            (115, 12),
+        ]
+    );
 }
