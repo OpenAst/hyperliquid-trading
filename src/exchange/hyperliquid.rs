@@ -21,10 +21,19 @@ pub struct MarketPriceLevel {
     pub order_count: u64,
 }
 
+#[derive(Debug)]
+pub struct MarketBookSnapshot {
+  pub coin: String,
+  pub timestamp: u64,
+  pub bids: Vec<MarketPriceLevel>,
+  pub asks: Vec<MarketPriceLevel>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DecimalConversionError {
   EmptyInput,
   InvalidFormat,
+  InvalidBookStructure,
   TooManyDecimalPlaces {
     allowed: u32,
     received: usize,
@@ -37,6 +46,7 @@ impl std::fmt::Display for DecimalConversionError {
     match self {
       Self::EmptyInput => write!(f, "Decimal input is empty"),
       Self::InvalidFormat => write!(f, "Invalid decimal format"),
+      Self::InvalidBookStructure => write!(f, "Invalid book structure, missing fields."),
       Self::TooManyDecimalPlaces { allowed, received } => {
         write!(
           f,
@@ -70,6 +80,53 @@ impl PriceLevel {
       price,
       quantity,
       order_count: self.n,
+    })
+  }
+}
+
+impl L2BookResponse {
+  pub fn to_market_snapshot(
+    &self,
+    price_decimals: u32,
+    quantity_decimals: u32,
+  ) -> Result<MarketBookSnapshot, DecimalConversionError> {
+
+    if self.levels.len() != 2 {
+      return Err(DecimalConversionError::InvalidBookStructure);
+    }
+    let bid_levels = self.levels
+      .get(0)
+      .ok_or(DecimalConversionError::InvalidBookStructure)?;
+
+    let bids = bid_levels
+      .iter()
+      .map(|element| {
+        element.to_market_price_level(
+        price_decimals,
+        quantity_decimals,
+      )
+      })
+      .collect::<Result<Vec<MarketPriceLevel>, DecimalConversionError>>()?;
+    
+    let ask_levels = self.levels
+      .get(1)
+      .ok_or(DecimalConversionError::InvalidBookStructure)?;
+
+    let asks = ask_levels
+      .iter()
+      .map(|element| {
+          element.to_market_price_level(
+              price_decimals,
+              quantity_decimals,
+          )
+      })
+      .collect::<Result<Vec<MarketPriceLevel>, DecimalConversionError>>()?;
+
+    Ok(MarketBookSnapshot {
+      coin: self.coin.clone(),
+      timestamp: self.time,
+      bids,
+      asks,
     })
   }
 }
@@ -274,6 +331,112 @@ mod tests {
       assert_eq!(
           parse_scaled_decimal("18446744073709551615", 1),
           Err(DecimalConversionError::Overflow)
+      );
+    }
+
+    #[test]
+    fn test_parse_scaled_decimal_small_fraction() {
+      assert_eq!(
+          parse_scaled_decimal("0.001", 3),
+          Ok(1)
+      );
+    }
+
+    #[test]
+    fn test_parse_scaled_decimal_rejects_trailing_decimal_point() {
+      assert_eq!(
+          parse_scaled_decimal("10.", 3),
+          Err(DecimalConversionError::InvalidFormat)
+      );
+    }
+
+    #[test]
+    fn test_parse_scaled_decimal_zero_precision() {
+      assert_eq!(
+          parse_scaled_decimal("10", 0),
+          Ok(10)
+      );
+    }
+
+    #[test]
+    fn test_convert_l2_book_to_market_snapshot() {
+      let json = r#"{
+          "coin": "BTC",
+          "time": 1754450974231,
+          "levels": [
+              [
+                  {"px": "90000", "sz": "2.5", "n": 3},
+                  {"px": "89990", "sz": "1.2", "n": 2}
+              ],
+              [
+                  {"px": "90010", "sz": "1.8", "n": 2},
+                  {"px": "90020", "sz": "3.1", "n": 4}
+              ]
+          ]
+      }"#;
+
+      let book: L2BookResponse = serde_json::from_str(json).unwrap();
+
+      let snapshot = book.to_market_snapshot(3, 3).unwrap();
+
+      assert_eq!(snapshot.coin, "BTC");
+      assert_eq!(snapshot.timestamp, 1754450974231);
+
+      assert_eq!(snapshot.bids.len(), 2);
+      assert_eq!(snapshot.asks.len(), 2);
+
+      assert_eq!(snapshot.bids[0].price, 90_000_000);
+      assert_eq!(snapshot.bids[0].quantity, 2_500);
+
+      assert_eq!(snapshot.asks[0].price, 90_010_000);
+      assert_eq!(snapshot.asks[0].quantity, 1_800);
+    }
+
+    #[test]
+    fn test_snapshot_rejects_missing_bids() {
+      let book = L2BookResponse {
+          coin: "BTC".to_string(),
+          time: 12345,
+          levels: vec![],
+      };
+
+      assert_eq!(
+          book.to_market_snapshot(3, 3).unwrap_err(),
+          DecimalConversionError::InvalidBookStructure
+      );
+    }
+
+    #[test]
+    fn test_snapshot_rejects_missing_asks() {
+      let book = L2BookResponse {
+          coin: "BTC".to_string(),
+          time: 12345,
+          levels: vec![
+              vec![],
+          ],
+      };
+
+      assert_eq!(
+          book.to_market_snapshot(3, 3).unwrap_err(),
+          DecimalConversionError::InvalidBookStructure
+      );
+    }
+
+    #[test]
+    fn test_snapshot_rejects_extra_book_side() {
+      let book = L2BookResponse {
+          coin: "BTC".to_string(),
+          time: 12345,
+          levels: vec![
+              vec![],
+              vec![],
+              vec![],
+          ],
+      };
+
+      assert_eq!(
+          book.to_market_snapshot(3, 3).unwrap_err(),
+          DecimalConversionError::InvalidBookStructure
       );
     }
 }
