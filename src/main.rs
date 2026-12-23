@@ -53,6 +53,7 @@ fn main() {
 
   let cancelled = book.cancel_order(3);
 
+  let result = book.cumulative_bid_depth();
 
   println!("The book is crossed: {}", book.is_crossed());
 
@@ -70,4 +71,6 @@ fn main() {
   println!("Order book initialized: {}", book.asks().len());
 
   println!("Trades executed: {:#?}", book.trades());
+
+  println!("Cummulative bid depth: {:?}", result);
 }

@@ -1,0 +1,279 @@
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub struct PriceLevel {
+  pub px: String,
+  pub sz: String,
+  pub n: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct L2BookResponse {
+  pub coin: String,
+  pub time: u64,
+  pub levels: Vec<Vec<PriceLevel>>,
+}
+
+#[derive(Debug)]
+pub struct MarketPriceLevel {
+    pub price: u64,
+    pub quantity: u64,
+    pub order_count: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DecimalConversionError {
+  EmptyInput,
+  InvalidFormat,
+  TooManyDecimalPlaces {
+    allowed: u32,
+    received: usize,
+  },
+  Overflow,
+}
+
+impl std::fmt::Display for DecimalConversionError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::EmptyInput => write!(f, "Decimal input is empty"),
+      Self::InvalidFormat => write!(f, "Invalid decimal format"),
+      Self::TooManyDecimalPlaces { allowed, received } => {
+        write!(
+          f,
+          "Expected at most {allowed} decimal places, received {received}"
+        )
+      },
+      Self::Overflow => write!(f, "Decimal value exceeds supported range."),
+    }
+  }
+}
+
+impl std::error::Error for DecimalConversionError {}
+
+impl PriceLevel {
+  pub fn to_market_price_level(
+    &self,
+    price_decimals: u32,
+    quantity_decimals: u32,
+  ) -> Result<MarketPriceLevel, DecimalConversionError> {
+    let price = parse_scaled_decimal(
+      self.px.as_str(),
+      price_decimals,
+    )?;
+
+    let quantity = parse_scaled_decimal(
+      &self.sz,
+      quantity_decimals,
+    )?;
+
+    Ok(MarketPriceLevel {
+      price,
+      quantity,
+      order_count: self.n,
+    })
+  }
+}
+
+fn parse_scaled_decimal(
+  value: &str,
+  decimals: u32,
+) -> Result<u64, DecimalConversionError> {
+
+  if value.is_empty() {
+    return Err(DecimalConversionError::EmptyInput);
+  }
+
+  let (whole, fractional) = match value.split_once(".") {
+      Some((whole, fractional)) => (whole, fractional),
+      None => (value, ""),
+  };
+
+  if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+    return Err(DecimalConversionError::InvalidFormat);
+  }
+
+  if value.contains('.') {
+    if fractional.is_empty()
+        || !fractional.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Err(DecimalConversionError::InvalidFormat);
+    }
+  }
+
+  if fractional.len() > decimals as usize {
+    return Err(DecimalConversionError::TooManyDecimalPlaces {
+      allowed: decimals,
+      received: fractional.len(),
+    });
+  }
+
+  let scale = 10_u64
+    .checked_pow(decimals)
+    .ok_or(DecimalConversionError::Overflow)?;
+
+  let whole_number: u64 = whole
+    .parse::<u64>()
+    .map_err(|_| DecimalConversionError::Overflow)?;
+
+  let fraction: u64 = if fractional.is_empty() {
+    0
+  } else {
+    fractional
+      .parse()
+      .map_err(|_| DecimalConversionError::InvalidFormat)?
+  };
+
+  let missing_digits = decimals - fractional.len() as u32;
+
+  let fractional_scale = 10_u64
+    .checked_pow(missing_digits)
+    .ok_or(DecimalConversionError::Overflow)?;
+
+  let scaled_fraction = fraction
+    .checked_mul(fractional_scale)
+    .ok_or(DecimalConversionError::Overflow)?;
+
+  // Scale whole-number portion.
+  let scaled_whole = whole_number
+    .checked_mul(scale)
+    .ok_or(DecimalConversionError::Overflow)?;
+
+  // Combine both portions.
+  scaled_whole
+    .checked_add(scaled_fraction)
+    .ok_or(DecimalConversionError::Overflow)
+
+}
+
+pub async fn fetch_l2_book(
+    coin: &str,
+) -> Result<L2BookResponse, Box<dyn std::error::Error>> {
+  let client = reqwest::Client::new();
+
+  let response = client
+      .post("https://api.hyperliquid.xyz/info")
+      .json(&serde_json::json!({
+        "type": "l2Book",
+        "coin": coin
+      }))
+      .send()
+      .await?;
+  let response = response.error_for_status()?;
+
+  let book = response.json::<L2BookResponse>().await?;
+
+  Ok(book)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_deserialize_price_level() {
+        let json = r#"{
+            "px": "90000",
+            "sz": "2.5",
+            "n": 3
+        }"#;
+
+        let level: PriceLevel = serde_json::from_str(json).unwrap();
+
+        assert_eq!(level.px, "90000");
+        assert_eq!(level.sz, "2.5");
+        assert_eq!(level.n, 3);
+    }
+
+    #[test]
+    fn test_deserialize_l2_book_response() {
+      let json = r#"{
+        "coin": "BTC",
+        "time": 1754450974231,
+        "levels": [
+            [
+                {"px": "90000", "sz": "2.5", "n": 3},
+                {"px": "89990", "sz": "1.2", "n": 2}
+            ],
+            [
+                {"px": "90010", "sz": "1.8", "n": 2},
+                {"px": "90020", "sz": "3.1", "n": 4}
+            ]
+        ]
+      }"#;
+
+      let book: L2BookResponse = serde_json::from_str(json).unwrap();
+
+      assert_eq!(book.coin, "BTC");
+      assert_eq!(book.time, 1754450974231);
+      assert_eq!(book.levels[0].len(), 2);
+      assert_eq!(book.levels[1].len(), 2);
+      assert_eq!(book.levels[0][0].px, "90000");
+      assert_eq!(book.levels[1][0].px, "90010");
+    }
+
+    #[tokio::test]
+    async fn test_fetch_l2_book() {
+      let book = fetch_l2_book("BTC").await.unwrap();
+
+      println!("Number of levels arrays: {}", book.levels.len());
+
+      if book.levels.len() >= 2 {
+        println!("Bid levels: {}", book.levels[0].len());
+        println!("Ask levels: {}", book.levels[1].len());
+      }
+
+      println!("{:#?}", book);
+    }
+
+    #[test]
+    fn test_parse_scaled_decimal() {
+      let cases = [
+        ("47215.25", 3, 47_215_250),
+        ("2.5", 3, 2_500),
+        ("10", 3, 10_000),
+        ("10.125", 3, 10_125),
+        ("10.25", 2, 1_025),
+      ];
+
+      for (input, decimals, expected) in cases {
+        assert_eq!(
+          parse_scaled_decimal(input, decimals).unwrap(),
+          expected
+        );
+      }
+    }
+
+    #[test]
+    fn test_parse_scaled_decimal_rejects_excess_precision() {
+      let result = parse_scaled_decimal("10.1234", 3);
+
+      assert_eq!(
+        result,
+        Err(DecimalConversionError::TooManyDecimalPlaces {
+          allowed: 3,
+          received: 4,
+        })
+      );
+    }
+
+    #[test]
+    fn test_parse_scaled_decimal_rejects_invalid_input() {
+      assert_eq!(
+        parse_scaled_decimal("abc", 3),
+        Err(DecimalConversionError::InvalidFormat)
+      );
+
+      assert_eq!(
+        parse_scaled_decimal("", 3),
+        Err(DecimalConversionError::EmptyInput)
+      );
+    }
+
+    #[test]
+    fn test_parse_scaled_decimal_detects_overflow() {
+      assert_eq!(
+          parse_scaled_decimal("18446744073709551615", 1),
+          Err(DecimalConversionError::Overflow)
+      );
+    }
+}
