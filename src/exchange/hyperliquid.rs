@@ -1,4 +1,7 @@
 use serde::Deserialize;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::connect_async;
+use futures_util::{SinkExt, StreamExt};
 
 #[derive(Debug, Deserialize)]
 pub struct PriceLevel {
@@ -12,6 +15,12 @@ pub struct L2BookResponse {
   pub coin: String,
   pub time: u64,
   pub levels: Vec<Vec<PriceLevel>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WebSocketMessage {
+    pub channel: String,
+    pub data: L2BookResponse,
 }
 
 #[derive(Debug)]
@@ -222,6 +231,58 @@ pub async fn fetch_l2_book(
   Ok(book)
 }
 
+pub async fn connect_websocket() -> Result<(), Box<dyn std::error::Error>> {
+  let url = "wss://api.hyperliquid.xyz/ws";
+
+  let (mut ws_stream, response) = connect_async(url).await?;
+
+  println!("Connected to Hyperliquid!");
+  println!("HTTP status: {}", response.status());
+
+  let subscription = serde_json::json!({
+    "method": "subscribe",
+    "subscription": {
+      "type": "l2Book",
+      "coin": "BTC",
+    }
+  });
+
+  ws_stream
+    .send(Message::Text(subscription.to_string().into()))
+    .await?;
+  
+  let mut received_books = 0;
+
+  while let Some(message) = ws_stream.next().await {
+    let message = message?;
+    
+    match message {
+      Message::Text(text) => {
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        
+        let channel = value["channel"].as_str().unwrap_or("");
+        
+        if channel == "l2Book" {
+          let parsed: WebSocketMessage = serde_json::from_value(value)?;
+          
+          println!("Channel: {}", parsed.channel);
+          println!("Coin: {}", parsed.data.coin);
+
+          received_books += 1;
+      
+          if received_books >= 3 {
+            break;
+          }
+        }
+
+      }
+      _ => {}
+    }
+  }
+
+  Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +343,13 @@ mod tests {
       println!("{:#?}", book);
     }
 
+    #[tokio::test]
+    async fn test_websocket_connection() {
+      connect_websocket().await.unwrap();
+
+      println!("The connection test passd!");
+    }
+    
     #[test]
     fn test_parse_scaled_decimal() {
       let cases = [
@@ -392,6 +460,34 @@ mod tests {
       assert_eq!(snapshot.asks[0].quantity, 1_800);
     }
 
+    #[test]
+    fn test_deserialize_websocket_message() {
+      let json = r#"
+      {
+          "channel": "l2Book",
+          "data": {
+              "coin": "BTC",
+              "time": 1798108413181,
+              "levels": [
+                  [
+                      {"px": "48291.0", "sz": "17.54851", "n": 57}
+                  ],
+                  [
+                      {"px": "48292.0", "sz": "0.88254", "n": 9}
+                  ]
+              ]
+          }
+      }
+      "#;
+
+      let message: WebSocketMessage = serde_json::from_str(json).unwrap();
+
+      assert_eq!(message.channel, "l2Book");
+      assert_eq!(message.data.coin, "BTC");
+      assert_eq!(message.data.levels.len(), 2);
+      assert_eq!(message.data.levels[0][0].px, "48291.0");
+    }
+  
     #[test]
     fn test_snapshot_rejects_missing_bids() {
       let book = L2BookResponse {
