@@ -59,7 +59,7 @@ use crate::exchange::hyperliquid::*;
 
 #[tokio::test]
     async fn test_websocket_connection() {
-      connect_websocket().await.unwrap();
+      connect_websocket("btc").await.unwrap();
 
       println!("The connection test passd!");
     }

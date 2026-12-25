@@ -5,8 +5,58 @@ use super::metadata::fetch_perp_metadata;
 use super::metadata::{find_perp_asset, get_perp_precision};
 use super::market_data::WebSocketMessage;
 
-pub async fn connect_websocket() -> Result<(), Box<dyn std::error::Error>> {
+
+pub(crate) fn process_l2_book_message(
+    text: &str,
+    precision: &super::metadata::PerpPrecision,
+) -> Result<Option<(u64, u64)>, Box<dyn std::error::Error>> {
+  let value: serde_json::Value = serde_json::from_str(text)?;
+
+  let channel = value["channel"].as_str().unwrap_or("");
+
+  if channel != "l2Book" {
+      return Ok(None);
+  }
+
+  let parsed: WebSocketMessage = serde_json::from_value(value)?;
+
+  let snapshot = parsed.data.to_market_snapshot(precision)?;
+
+  let Some(best_bid) = snapshot.bids.first() else {
+      return Ok(None);
+  };
+
+  let Some(best_ask) = snapshot.asks.first() else {
+      return Ok(None);
+  };
+
+  Ok(Some((best_bid.price, best_ask.price)))
+}
+
+pub async fn connect_websocket(
+  coin: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
   let url = "wss://api.hyperliquid.xyz/ws";
+
+  let coin = coin.to_ascii_uppercase();
+
+  let metadata = fetch_perp_metadata().await?;
+
+  let asset = find_perp_asset(&metadata, &coin)
+      .ok_or_else(|| {
+        std::io::Error::new(
+          std::io::ErrorKind::NotFound,
+          format!("{coin} metadata not found"),
+        )
+      })?;
+  
+  let precision = get_perp_precision(asset)
+      .ok_or_else(|| {
+        std::io::Error::new(
+          std::io::ErrorKind::InvalidData,
+          format!("Invalid {coin} precision metadata"),
+        )
+      })?;
 
   let (mut ws_stream, response) = connect_async(url).await?;
 
@@ -17,7 +67,7 @@ pub async fn connect_websocket() -> Result<(), Box<dyn std::error::Error>> {
     "method": "subscribe",
     "subscription": {
       "type": "l2Book",
-      "coin": "BTC",
+      "coin": &coin,
     }
   });
 
@@ -27,67 +77,34 @@ pub async fn connect_websocket() -> Result<(), Box<dyn std::error::Error>> {
   
   let mut received_books = 0;
 
-  let metadata = fetch_perp_metadata().await?;
-
-  let btc = find_perp_asset(&metadata, "BTC")
-      .ok_or_else(|| {
-        std::io::Error::new(
-          std::io::ErrorKind::NotFound,
-          "BTC metadata not found",
-        )
-      })?;
-  
-  let precision = get_perp_precision(btc)
-      .ok_or_else(|| {
-        std::io::Error::new(
-          std::io::ErrorKind::InvalidData,
-          "Invalid BTC precision metadata",
-        )
-      })?;
 
   while let Some(message) = ws_stream.next().await {
     let message = message?;
     
     match message {
       Message::Text(text) => {
-        let value: serde_json::Value = serde_json::from_str(&text)?;
-        
-        let channel = value["channel"].as_str().unwrap_or("");
-        
-        if channel == "l2Book" {
-          let parsed: WebSocketMessage = serde_json::from_value(value)?;
-          
-          let snapshot = parsed.data.to_market_snapshot(&precision)?;
+        if let Some((best_bid, best_ask)) =
+          process_l2_book_message(&text, &precision)?
+        {
+          println!("Coin: {}", coin);
+          println!("Best bid: {}", best_bid);
+          println!("Best ask: {}", best_ask);
 
-          let Some(best_bid) = snapshot.bids.first() else {
-            continue;
-          };
-
-          let Some(best_ask) = snapshot.asks.first() else {
-            continue;
-          };
-          
-          println!("Channel: {}", parsed.channel);
-          println!("Coin: {}", parsed.data.coin);
-
-          println!("Best bid: {}", best_bid.price);
-          println!("Best ask: {}", best_ask.price);
-
-          let spread = best_ask.price - best_bid.price;
-          println!("Spread: {}", spread);  
+          match best_ask.checked_sub(best_bid) {
+            Some(spread) => println!("Spread: {spread}"),
+            None => println!("Spread unavailable: crossed order book"),
+          }
 
           received_books += 1;
-      
+
           if received_books >= 3 {
-            break;
+              break;
           }
         }
-
       }
       _ => {}
     }
   }
-
   Ok(())
 }
 
