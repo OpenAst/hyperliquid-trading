@@ -37,74 +37,104 @@ pub async fn connect_websocket(
   coin: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
   let url = "wss://api.hyperliquid.xyz/ws";
-
   let coin = coin.to_ascii_uppercase();
 
+  // Fetch metadata once.
   let metadata = fetch_perp_metadata().await?;
 
   let asset = find_perp_asset(&metadata, &coin)
-      .ok_or_else(|| {
-        std::io::Error::new(
-          std::io::ErrorKind::NotFound,
-          format!("{coin} metadata not found"),
-        )
-      })?;
-  
+    .ok_or_else(|| {
+      std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("{coin} metadata not found"),
+      )
+    })?;
+
   let precision = get_perp_precision(asset)
-      .ok_or_else(|| {
-        std::io::Error::new(
-          std::io::ErrorKind::InvalidData,
-          format!("Invalid {coin} precision metadata"),
-        )
-      })?;
+    .ok_or_else(|| {
+      std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("Invalid {coin} precision metadata"),
+      )
+    })?;
 
-  let (mut ws_stream, response) = connect_async(url).await?;
+  // Reconnection loop.
+  loop {
+    println!("Connecting to Hyperliquid...");
 
-  println!("Connected to Hyperliquid!");
-  println!("HTTP status: {}", response.status());
+    let connection = connect_async(url).await;
 
-  let subscription = serde_json::json!({
-    "method": "subscribe",
-    "subscription": {
-      "type": "l2Book",
-      "coin": &coin,
+    let (mut ws_stream, response) = match connection {
+      Ok(connection) => connection,
+      Err(error) => {
+        eprintln!("Connection failed: {error}");
+        tokio::time::sleep(
+          std::time::Duration::from_secs(5)
+        ).await;
+        continue;
+      }
+    };
+
+    println!("Connected to Hyperliquid!");
+    println!("HTTP status: {}", response.status());
+
+    let subscription = serde_json::json!({
+      "method": "subscribe",
+      "subscription": {
+        "type": "l2Book",
+        "coin": &coin,
+      }
+    });
+
+    if let Err(error) = ws_stream
+      .send(Message::Text(subscription.to_string().into()))
+      .await
+    {
+      eprintln!("Subscription failed: {error}");
+
+      tokio::time::sleep(
+        std::time::Duration::from_secs(5)
+      ).await;
+
+      continue;
     }
-  });
 
-  ws_stream
-    .send(Message::Text(subscription.to_string().into()))
-    .await?;
-  
-  let mut received_books = 0;
+    // Receive market data.
+    while let Some(message) = ws_stream.next().await {
+      match message {
+        Ok(Message::Text(text)) => {
+          if let Some((best_bid, best_ask)) =
+            process_l2_book_message(&text, &precision)?
+          {
+            println!("Coin: {coin}");
+            println!("Best bid: {best_bid}");
+            println!("Best ask: {best_ask}");
 
-
-  while let Some(message) = ws_stream.next().await {
-    let message = message?;
-    
-    match message {
-      Message::Text(text) => {
-        if let Some((best_bid, best_ask)) =
-          process_l2_book_message(&text, &precision)?
-        {
-          println!("Coin: {}", coin);
-          println!("Best bid: {}", best_bid);
-          println!("Best ask: {}", best_ask);
-
-          match best_ask.checked_sub(best_bid) {
-            Some(spread) => println!("Spread: {spread}"),
-            None => println!("Spread unavailable: crossed order book"),
-          }
-
-          received_books += 1;
-
-          if received_books >= 3 {
-              break;
+            match best_ask.checked_sub(best_bid) {
+              Some(spread) => println!("Spread: {spread}"),
+              None => println!("Spread unavailable: crossed order book"),
+            }
           }
         }
-      }
-      _ => {}
-    }
-  }
-  Ok(())
-}
 
+        Ok(Message::Close(_)) => {
+          println!("WebSocket closed by server.");
+          break;
+        }
+
+        Ok(_) => {}
+
+        Err(error) => {
+          eprintln!("WebSocket error: {error}");
+          break;
+        }
+      }
+    }
+
+    println!("WebSocket disconnected. Reconnecting in 5 seconds...");
+
+    tokio::time::sleep(
+      std::time::Duration::from_secs(5)
+    ).await;
+  }
+}
