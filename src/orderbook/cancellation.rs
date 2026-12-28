@@ -2,66 +2,63 @@ use super::OrderBook;
 use crate::order::OrderSide;
 
 impl OrderBook {
-  pub fn cancel_order(&mut self, order_id: u64) -> bool {
-    let Some(location) = self.order_index.get(&order_id).copied() else {
-      return false;
-    };
-
-    if location.side == OrderSide::Buy {
-
-      let removed = {
-        let Some(queue) = self.bids.get_mut(&location.price) else {
-          return false;
+    pub fn cancel_order(&mut self, order_id: u64) -> bool {
+        let Some(location) = self.order_index.get(&order_id).copied() else {
+            return false;
         };
 
-        let len = queue.len();
+        if location.side == OrderSide::Buy {
+            let removed = {
+                let Some(queue) = self.bids.get_mut(&location.price) else {
+                    return false;
+                };
 
-        queue.retain(|order| order.id != order_id);
+                let len = queue.len();
 
-        let removed = queue.len() < len;
+                queue.retain(|order| order.id != order_id);
 
-        let is_empty = queue.is_empty();
+                let removed = queue.len() < len;
 
-        (removed, is_empty)
-      };
+                let is_empty = queue.is_empty();
 
-      let (removed, is_empty) = removed;
+                (removed, is_empty)
+            };
 
-      if removed {
-        self.order_index.remove(&order_id);
-      }
+            let (removed, is_empty) = removed;
 
-      if is_empty {
-        self.bids.remove(&location.price);
-      }
+            if removed {
+                self.order_index.remove(&order_id);
+            }
 
-      removed
+            if is_empty {
+                self.bids.remove(&location.price);
+            }
 
-    } else {
-      let (removed, is_empty) = {
-        let Some(queue) = self.asks.get_mut(&location.price) else {
-          return false;
-        };
+            removed
+        } else {
+            let (removed, is_empty) = {
+                let Some(queue) = self.asks.get_mut(&location.price) else {
+                    return false;
+                };
 
-        let len = queue.len();
+                let len = queue.len();
 
-        queue.retain(|order| order.id != order_id);
+                queue.retain(|order| order.id != order_id);
 
-        let removed = queue.len() < len;
-        
-        (removed, queue.is_empty())
+                let removed = queue.len() < len;
 
-      };
-      
-      if removed {
-        self.order_index.remove(&order_id);
-      }
+                (removed, queue.is_empty())
+            };
 
-      if is_empty {
-        self.asks.remove(&location.price);
-      }
+            if removed {
+                self.order_index.remove(&order_id);
+            }
 
-      removed
+            if is_empty {
+                self.asks.remove(&location.price);
+            }
+
+            removed
+        }
     }
-  }
 }

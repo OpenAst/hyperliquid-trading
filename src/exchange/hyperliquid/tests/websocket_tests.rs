@@ -1,14 +1,12 @@
 use crate::exchange::hyperliquid::{
-  metadata::PerpPrecision,
-  websocket::process_l2_book_message,
+    metadata::PerpPrecision, websocket::is_pong_message, websocket::process_l2_book_message,
 };
 
-
 fn test_precision() -> PerpPrecision {
-  PerpPrecision {
-    price_decimals: 3,
-    quantity_decimals: 3,
-  }
+    PerpPrecision {
+        price_decimals: 3,
+        quantity_decimals: 3,
+    }
 }
 
 #[test]
@@ -38,9 +36,9 @@ fn test_malformed_json_returns_error() {
 
 #[test]
 fn test_valid_l2book_message_returns_best_bid_and_ask() {
-  let precision = test_precision();
+    let precision = test_precision();
 
-  let message = r#"{
+    let message = r#"{
     "channel": "l2Book",
     "data": {
       "coin": "BTC",
@@ -58,16 +56,16 @@ fn test_valid_l2book_message_returns_best_bid_and_ask() {
     }
   }"#;
 
-  let result = process_l2_book_message(message, &precision).unwrap();
+    let result = process_l2_book_message(message, &precision).unwrap();
 
-  assert_eq!(result, Some((90_000_000, 90_010_000)));
+    assert_eq!(result, Some((90_000_000, 90_010_000)));
 }
 
 #[test]
 fn test_empty_ask_side_returns_none() {
-  let precision = test_precision();
+    let precision = test_precision();
 
-  let message = r#"{
+    let message = r#"{
     "channel": "l2Book",
     "data": {
         "coin": "BTC",
@@ -81,16 +79,16 @@ fn test_empty_ask_side_returns_none() {
     }
   }"#;
 
-  let result = process_l2_book_message(message, &precision).unwrap();
+    let result = process_l2_book_message(message, &precision).unwrap();
 
-  assert_eq!(result, None);
+    assert_eq!(result, None);
 }
 
 #[test]
 fn test_empty_bid_side_returns_none() {
-  let precision = test_precision();
+    let precision = test_precision();
 
-  let message = r#"{
+    let message = r#"{
     "channel": "l2Book",
     "data": {
         "coin": "BTC",
@@ -104,7 +102,21 @@ fn test_empty_bid_side_returns_none() {
     }
   }"#;
 
-  let result = process_l2_book_message(message, &precision).unwrap();
+    let result = process_l2_book_message(message, &precision).unwrap();
 
-  assert_eq!(result, None);
+    assert_eq!(result, None);
+}
+
+#[test]
+fn test_pong_message_is_recognised() {
+    let message = r#"{"channel": "pong"}"#;
+
+    assert!(is_pong_message(message).unwrap());
+}
+
+#[test]
+fn test_non_pong_message_is_not_recognised() {
+    let message = r#"{"channel": "l2Book"}"#;
+
+    assert!(!is_pong_message(message).unwrap());
 }

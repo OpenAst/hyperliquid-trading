@@ -1,6 +1,7 @@
 pub mod client;
 pub mod conversion;
 pub mod errors;
+pub(crate) mod heartbeat;
 pub mod market_data;
 pub mod metadata;
 pub mod websocket;
@@ -10,19 +11,11 @@ pub use conversion::parse_scaled_decimal;
 pub use errors::DecimalConversionError;
 
 pub use market_data::{
-    L2BookResponse,
-    MarketBookSnapshot,
-    MarketPriceLevel,
-    PriceLevel,
-    WebSocketMessage,
+    L2BookResponse, MarketBookSnapshot, MarketPriceLevel, PriceLevel, WebSocketMessage,
 };
 
 pub use metadata::{
-    fetch_perp_metadata,
-    find_perp_asset,
-    get_perp_precision,
-    PerpAsset,
-    PerpMetaResponse,
+    fetch_perp_metadata, find_perp_asset, get_perp_precision, PerpAsset, PerpMetaResponse,
     PerpPrecision,
 };
 
