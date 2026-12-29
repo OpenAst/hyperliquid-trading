@@ -1,3 +1,4 @@
+use crate::exchange::hyperliquid::market_data::{BboResponse, TradeMessage};
 use crate::exchange::hyperliquid::*;
 
 #[test]
@@ -82,4 +83,52 @@ fn test_deserialize_websocket_message() {
     assert_eq!(message.data.coin, "BTC");
     assert_eq!(message.data.levels.len(), 2);
     assert_eq!(message.data.levels[0][0].px, "48291.0");
+}
+
+#[test]
+fn test_deserialize_bbo_response() {
+    let json = r#"
+  {
+    "coin": "BTC",
+    "time": 1798487899538,
+    "bbo": [
+      {"px": "48557", "sz": "0.85", "n": 3},
+      {"px": "48558", "sz": "0.72", "n": 2}
+    ]
+  }
+  "#;
+
+    let response: BboResponse = serde_json::from_str(json).unwrap();
+
+    assert_eq!(response.coin, "BTC");
+    assert_eq!(response.bbo[0].as_ref().unwrap().px, "48557");
+    assert_eq!(response.bbo[1].as_ref().unwrap().px, "48558");
+}
+
+#[test]
+fn test_deserialize_trade_message() {
+    let json = r#"
+  {
+    "coin": "BTC",
+    "side": "B",
+    "px": "48557",
+    "sz": "0.01",
+    "time": 1798487899538,
+    "hash": "test_hash",
+    "tid": 123456,
+    "users": [
+      "0x1111111111111111111111111111111111111111",
+      "0x2222222222222222222222222222222222222222"
+    ]
+  }
+  "#;
+
+    let trade: TradeMessage = serde_json::from_str(json).unwrap();
+
+    assert_eq!(trade.coin, "BTC");
+    assert_eq!(trade.side, "B");
+    assert_eq!(trade.px, "48557");
+    assert_eq!(trade.sz, "0.01");
+    assert_eq!(trade.tid, 123456);
+    assert_eq!(trade.users.len(), 2);
 }

@@ -34,3 +34,22 @@ pub struct MarketBookSnapshot {
     pub bids: Vec<MarketPriceLevel>,
     pub asks: Vec<MarketPriceLevel>,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct BboResponse {
+    pub coin: String,
+    pub time: u64,
+    pub bbo: [Option<PriceLevel>; 2],
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TradeMessage {
+    pub coin: String,
+    pub side: String,
+    pub px: String,
+    pub sz: String,
+    pub time: u64,
+    pub hash: String,
+    pub tid: u64,
+    pub users: [String; 2],
+}

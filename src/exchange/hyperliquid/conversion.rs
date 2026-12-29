@@ -1,17 +1,21 @@
 use super::errors::DecimalConversionError;
-use super::market_data::{L2BookResponse, MarketBookSnapshot, MarketPriceLevel, PriceLevel};
+use super::market_data::{BboResponse, L2BookResponse, PriceLevel, TradeMessage};
 use super::metadata::PerpPrecision;
+
+use crate::engine::market_data::events::{
+    AggressorSide, BestBidOffer, MarketLevel, OrderBookSnapshot, PublicTrade,
+};
 
 impl PriceLevel {
     pub fn to_market_price_level(
         &self,
-        precision: &PerpPrecision,
-    ) -> Result<MarketPriceLevel, DecimalConversionError> {
-        let price = parse_scaled_decimal(self.px.as_str(), precision.price_decimals)?;
+        precision: &super::metadata::PerpPrecision,
+    ) -> Result<MarketLevel, DecimalConversionError> {
+        let price = parse_scaled_decimal(&self.px, precision.price_decimals)?;
 
         let quantity = parse_scaled_decimal(&self.sz, precision.quantity_decimals)?;
 
-        Ok(MarketPriceLevel {
+        Ok(MarketLevel {
             price,
             quantity,
             order_count: self.n,
@@ -23,35 +27,76 @@ impl L2BookResponse {
     pub fn to_market_snapshot(
         &self,
         precision: &PerpPrecision,
-    ) -> Result<MarketBookSnapshot, DecimalConversionError> {
+    ) -> Result<OrderBookSnapshot, DecimalConversionError> {
         if self.levels.len() != 2 {
             return Err(DecimalConversionError::InvalidBookStructure);
         }
-        let bid_levels = self
-            .levels
-            .get(0)
-            .ok_or(DecimalConversionError::InvalidBookStructure)?;
 
-        let bids = bid_levels
+        let bids = self.levels[0]
             .iter()
-            .map(|element| element.to_market_price_level(precision))
-            .collect::<Result<Vec<MarketPriceLevel>, DecimalConversionError>>()?;
+            .map(|level| level.to_market_price_level(precision))
+            .collect::<Result<Vec<MarketLevel>, DecimalConversionError>>()?;
 
-        let ask_levels = self
-            .levels
-            .get(1)
-            .ok_or(DecimalConversionError::InvalidBookStructure)?;
-
-        let asks = ask_levels
+        let asks = self.levels[1]
             .iter()
-            .map(|element| element.to_market_price_level(precision))
-            .collect::<Result<Vec<MarketPriceLevel>, DecimalConversionError>>()?;
+            .map(|level| level.to_market_price_level(precision))
+            .collect::<Result<Vec<MarketLevel>, DecimalConversionError>>()?;
 
-        Ok(MarketBookSnapshot {
-            coin: self.coin.clone(),
+        Ok(OrderBookSnapshot {
+            symbol: self.coin.clone(),
             timestamp: self.time,
             bids,
             asks,
+        })
+    }
+}
+
+impl BboResponse {
+    pub fn to_market_bbo(
+        &self,
+        precision: &PerpPrecision,
+    ) -> Result<BestBidOffer, DecimalConversionError> {
+        let bid = self.bbo[0]
+            .as_ref()
+            .map(|level| level.to_market_price_level(precision))
+            .transpose()?;
+
+        let ask = self.bbo[1]
+            .as_ref()
+            .map(|level| level.to_market_price_level(precision))
+            .transpose()?;
+
+        Ok(BestBidOffer {
+            symbol: self.coin.clone(),
+            timestamp: self.time,
+            bid,
+            ask,
+        })
+    }
+}
+
+impl TradeMessage {
+    pub fn to_public_trade(
+        &self,
+        precision: &PerpPrecision,
+    ) -> Result<PublicTrade, DecimalConversionError> {
+        let side = match self.side.as_str() {
+            "B" => AggressorSide::Buy,
+            "A" => AggressorSide::Sell,
+            _ => return Err(DecimalConversionError::InvalidFormat),
+        };
+
+        let price = parse_scaled_decimal(&self.px, precision.price_decimals,)?;
+
+        let quantity = parse_scaled_decimal(&self.sz, precision.quantity_decimals,)?;
+
+        Ok(PublicTrade {
+            symbol: self.coin.clone(),
+            timestamp: self.time,
+            price,
+            quantity,
+            side,
+            trade_id: self.tid,
         })
     }
 }

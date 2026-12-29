@@ -1,4 +1,7 @@
+use crate::engine::market_data::events::AggressorSide;
+use crate::exchange::hyperliquid::market_data::{BboResponse, TradeMessage};
 use crate::exchange::hyperliquid::*;
+
 fn test_precision() -> PerpPrecision {
     PerpPrecision {
         price_decimals: 3,
@@ -94,7 +97,7 @@ fn test_convert_l2_book_to_market_snapshot() {
     let precision = test_precision();
     let snapshot = book.to_market_snapshot(&precision).unwrap();
 
-    assert_eq!(snapshot.coin, "BTC");
+    assert_eq!(snapshot.symbol, "BTC");
     assert_eq!(snapshot.timestamp, 1754450974231);
 
     assert_eq!(snapshot.bids.len(), 2);
@@ -152,4 +155,129 @@ fn test_snapshot_rejects_extra_book_side() {
         book.to_market_snapshot(&precision).unwrap_err(),
         DecimalConversionError::InvalidBookStructure
     );
+}
+
+#[test]
+fn test_convert_bbo_response() {
+    let response: BboResponse = serde_json::from_str(
+        r#"
+    {
+      "coin": "BTC",
+      "time": 1798487899538,
+      "bbo": [
+        {"px": "48557", "sz": "0.85", "n": 3},
+        {"px": "48558", "sz": "0.72", "n": 2}
+      ]
+    }
+    "#,
+    )
+    .unwrap();
+
+    let precision = test_precision();
+    let bbo = response.to_market_bbo(&precision).unwrap();
+
+    assert_eq!(bbo.symbol, "BTC");
+    assert!(bbo.bid.is_some());
+    assert!(bbo.ask.is_some());
+
+    assert_eq!(bbo.bid.as_ref().unwrap().price, 48557000);
+    assert_eq!(bbo.ask.as_ref().unwrap().price, 48558000);
+}
+
+#[test]
+fn test_convert_bbo_with_missing_side() {
+    let response: BboResponse = serde_json::from_str(
+        r#"
+    {
+      "coin": "BTC",
+      "time": 1798487899538,
+      "bbo": [
+        null,
+        {"px": "48558", "sz": "0.72", "n": 2}
+      ]
+    }
+    "#,
+    )
+    .unwrap();
+
+    let precision = test_precision();
+    let bbo = response.to_market_bbo(&precision).unwrap();
+
+    assert!(bbo.bid.is_none());
+    assert!(bbo.ask.is_some());
+}
+
+#[test]
+fn test_convert_buy_trade() {
+    let trade: TradeMessage = serde_json::from_str(
+        r#"
+    {
+      "coin": "BTC",
+      "side": "B",
+      "px": "48557",
+      "sz": "0.01",
+      "time": 1798487899538,
+      "hash": "test_hash",
+      "tid": 123456,
+      "users": ["buyer", "seller"]
+    }
+    "#,
+    )
+    .unwrap();
+
+    let precision = test_precision();
+    let converted = trade.to_public_trade(&precision).unwrap();
+
+    assert_eq!(converted.symbol, "BTC");
+    assert_eq!(converted.price, 48557000);
+    assert_eq!(converted.quantity, 10);
+    assert_eq!(converted.side, AggressorSide::Buy);
+    assert_eq!(converted.trade_id, 123456);
+}
+
+#[test]
+fn test_convert_sell_trade() {
+    let trade: TradeMessage = serde_json::from_str(
+        r#"
+    {
+      "coin": "BTC",
+      "side": "A",
+      "px": "48557",
+      "sz": "0.01",
+      "time": 1798487899538,
+      "hash": "test_hash",
+      "tid": 123456,
+      "users": ["buyer", "seller"]
+    }
+    "#,
+    )
+    .unwrap();
+
+    let precision = test_precision();
+    let converted = trade.to_public_trade(&precision).unwrap();
+
+    assert_eq!(converted.side, AggressorSide::Sell);
+}
+
+#[test]
+fn test_convert_trade_rejects_invalid_side() {
+    let trade: TradeMessage = serde_json::from_str(
+        r#"
+    {
+      "coin": "BTC",
+      "side": "X",
+      "px": "48557",
+      "sz": "0.01",
+      "time": 1798487899538,
+      "hash": "test_hash",
+      "tid": 123456,
+      "users": ["buyer", "seller"]
+    }
+    "#,
+    )
+    .unwrap();
+
+    let precision = test_precision();
+
+    assert!(trade.to_public_trade(&precision).is_err());
 }
