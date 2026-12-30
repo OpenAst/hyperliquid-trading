@@ -1,78 +1,24 @@
-use hyperliquid_trading::order::Order;
-use hyperliquid_trading::orderbook::OrderBook;
+use hyperliquid_trading::engine::market_data::service::MarketDataService;
+use hyperliquid_trading::exchange::hyperliquid::websocket::connect_websocket;
 
-fn main() {
-    let mut book = OrderBook::new();
+use tokio::sync::mpsc;
 
-    let order_a = Order {
-        id: 1,
-        price: 100,
-        quantity: 3,
-    };
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let (sender, receiver) = mpsc::channel(1_000);
 
-    let order_b = Order {
-        id: 2,
-        price: 101,
-        quantity: 5,
-    };
+    let mut market_data_service = MarketDataService::new();
 
-    let order_c = Order {
-        id: 3,
-        price: 99,
-        quantity: 4,
-    };
-
-    let order_d = Order {
-        id: 4,
-        price: 105,
-        quantity: 10,
-    };
-
-    let order_e = Order {
-        id: 5,
-        price: 100,
-        quantity: 10,
-    };
-
-    book.add_sell_order(order_a);
-    book.add_sell_order(order_b);
-    book.add_sell_order(order_c);
-    book.add_buy_order(Order {
-        id: 6,
-        price: 102,
-        quantity: 7,
+    let market_data_task = tokio::spawn(async move {
+        market_data_service.run(receiver).await;
     });
 
-    book.add_buy_order(Order {
-        id: 7,
-        price: 100,
-        quantity: 4,
-    });
+    let websocket_task = tokio::spawn(async move { connect_websocket("BTC", sender).await });
 
-    book.match_buy_order(order_d);
+    let (market_data_result, websocket_result) = tokio::join!(market_data_task, websocket_task);
 
-    let sell_order = book.match_sell_order(order_e);
+    market_data_result?;
+    websocket_result??;
 
-    let cancelled = book.cancel_order(3);
-
-    let result = book.cumulative_bid_depth();
-
-    println!("The book is crossed: {}", book.is_crossed());
-
-    println!("Order cancelled: {}", cancelled);
-
-    println!("The sell order: {:#?}", sell_order);
-
-    println!("Best ask: {:?}", book.best_ask());
-    println!("Best bid: {:?}", book.best_bid());
-
-    println!("{:#?}", book.bids());
-
-    println!("{:#?}", book.asks());
-    println!("HyperLiquid Trading Engine");
-    println!("Order book initialized: {}", book.asks().len());
-
-    println!("Trades executed: {:#?}", book.trades());
-
-    println!("Cummulative bid depth: {:?}", result);
+    Ok(())
 }

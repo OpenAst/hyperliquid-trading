@@ -20,21 +20,6 @@ pub struct WebSocketMessage {
     pub data: L2BookResponse,
 }
 
-#[derive(Debug)]
-pub struct MarketPriceLevel {
-    pub price: u64,
-    pub quantity: u64,
-    pub order_count: u64,
-}
-
-#[derive(Debug)]
-pub struct MarketBookSnapshot {
-    pub coin: String,
-    pub timestamp: u64,
-    pub bids: Vec<MarketPriceLevel>,
-    pub asks: Vec<MarketPriceLevel>,
-}
-
 #[derive(Debug, Deserialize)]
 pub struct BboResponse {
     pub coin: String,

@@ -19,7 +19,8 @@ pub struct PerpPrecision {
     pub quantity_decimals: u32,
 }
 
-pub async fn fetch_perp_metadata() -> Result<PerpMetaResponse, Box<dyn std::error::Error>> {
+pub async fn fetch_perp_metadata(
+) -> Result<PerpMetaResponse, Box<dyn std::error::Error + Send + Sync>> {
     let client = reqwest::Client::new();
 
     let response = client

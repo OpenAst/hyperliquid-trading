@@ -1,36 +1,59 @@
 use futures_util::{SinkExt, StreamExt};
+use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use super::heartbeat::{Heartbeat, PongOutcome};
-use super::market_data::WebSocketMessage;
 use super::metadata::fetch_perp_metadata;
 use super::metadata::{find_perp_asset, get_perp_precision};
 
-pub(crate) fn process_l2_book_message(
+use crate::engine::market_data::events::MarketEvent;
+
+use super::market_data::{BboResponse, L2BookResponse, TradeMessage};
+use super::metadata::PerpPrecision;
+
+pub(crate) fn parse_market_events(
     text: &str,
-    precision: &super::metadata::PerpPrecision,
-) -> Result<Option<(u64, u64)>, Box<dyn std::error::Error>> {
+    precision: &PerpPrecision,
+) -> Result<Vec<MarketEvent>, Box<dyn std::error::Error + Send + Sync>> {
     let value: serde_json::Value = serde_json::from_str(text)?;
 
     let channel = value["channel"].as_str().unwrap_or("");
 
-    if channel != "l2Book" {
-        return Ok(None);
+    let data = &value["data"];
+
+    let mut events = Vec::new();
+
+    match channel {
+        "l2Book" => {
+            let response: L2BookResponse = serde_json::from_value(data.clone())?;
+
+            let snapshot = response.to_market_snapshot(precision)?;
+
+            events.push(MarketEvent::OrderBook(snapshot));
+        }
+
+        "bbo" => {
+            let response: BboResponse = serde_json::from_value(data.clone())?;
+
+            let bbo = response.to_market_bbo(precision)?;
+
+            events.push(MarketEvent::Bbo(bbo));
+        }
+
+        "trades" => {
+            let trades: Vec<TradeMessage> = serde_json::from_value(data.clone())?;
+
+            for trade in trades {
+                let public_trade = trade.to_public_trade(precision)?;
+
+                events.push(MarketEvent::Trade(public_trade));
+            }
+        }
+
+        _ => {}
     }
 
-    let parsed: WebSocketMessage = serde_json::from_value(value)?;
-
-    let snapshot = parsed.data.to_market_snapshot(precision)?;
-
-    let Some(best_bid) = snapshot.bids.first() else {
-        return Ok(None);
-    };
-
-    let Some(best_ask) = snapshot.asks.first() else {
-        return Ok(None);
-    };
-
-    Ok(Some((best_bid.price, best_ask.price)))
+    Ok(events)
 }
 
 pub(crate) fn is_pong_message(text: &str) -> Result<bool, serde_json::Error> {
@@ -39,7 +62,10 @@ pub(crate) fn is_pong_message(text: &str) -> Result<bool, serde_json::Error> {
     Ok(value["channel"].as_str() == Some("pong"))
 }
 
-pub async fn connect_websocket(coin: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn connect_websocket(
+    coin: &str,
+    sender: mpsc::Sender<MarketEvent>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = "wss://api.hyperliquid.xyz/ws";
     let coin = coin.to_ascii_uppercase();
 
@@ -85,24 +111,46 @@ pub async fn connect_websocket(coin: &str) -> Result<(), Box<dyn std::error::Err
         println!("Connected to Hyperliquid!");
         println!("HTTP status: {}", response.status());
 
-        let subscription = serde_json::json!({
-          "method": "subscribe",
-          "subscription": {
-            "type": "l2Book",
-            "coin": &coin,
-          }
-        });
+        let subscriptions = [
+            serde_json::json!({
+              "method": "subscribe",
+              "subscription": {
+                "type": "l2Book",
+                "coin": &coin,
+              }
+            }),
+            serde_json::json!({
+              "method": "subscribe",
+              "subscription": {
+                "type": "bbo",
+                "coin": &coin,
+              }
+            }),
+            serde_json::json!({
+              "method": "subscribe",
+              "subscription": {
+                "type": "trades",
+                "coin": &coin,
+              }
+            }),
+        ];
 
-        if let Err(error) = ws_stream
-            .send(Message::Text(subscription.to_string().into()))
-            .await
-        {
-            eprintln!("Subscription failed: {error}");
+        let mut subscription_failed = false;
 
+        for subscription in subscriptions {
+            if let Err(error) = ws_stream
+                .send(Message::Text(subscription.to_string().into()))
+                .await
+            {
+                eprintln!("Subscription failed: {error}");
+                subscription_failed = true;
+                break;
+            }
+        }
+
+        if subscription_failed {
             tokio::time::sleep(retry_delay).await;
-
             retry_delay = (retry_delay * 2).min(max_retry_delay);
-
             continue;
         }
 
@@ -201,24 +249,20 @@ pub async fn connect_websocket(coin: &str) -> Result<(), Box<dyn std::error::Err
                       }
                     }
 
-                    match process_l2_book_message(&text, &precision) {
-                      Ok(Some((best_bid, best_ask))) => {
-                        retry_delay = std::time::Duration::from_secs(1);
-
-                        println!("Coin: {coin}");
-                        println!("Best bid: {best_bid}");
-                        println!("Best ask: {best_ask}");
-
-                        match best_ask.checked_sub(best_bid) {
-                          Some(spread) => println!("Spread: {spread}"),
-                          None => println!("Spread unavailable: crossed order book"),
+                   match parse_market_events(&text, &precision) {
+                      Ok(events) => {
+                        for event in events {
+                          if let Err(error) = sender.send(event).await {
+                            eprintln!("Market-data receiver closed: {error}");
+                            return Ok(());
+                          }
                         }
+
+                        retry_delay = std::time::Duration::from_secs(1);
                       }
 
-                      Ok(None) => {}
-
                       Err(error) => {
-                        eprintln!("Failed to process market data message: {error}");
+                        eprintln!("Failed to process market data: {error}");
                       }
                     }
                   }
