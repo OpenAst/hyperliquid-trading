@@ -11,7 +11,7 @@ use crate::exchange::hyperliquid::{
 
 #[tokio::test]
 #[ignore = "Requires a live internet connection and Hyperliquid WebSocket"]
-async fn test_live_btc_market_data_feeds() -> Result<(), Box<dyn std::error::Error>> {
+async fn test_live_btc_market_data_feeds() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     timeout(Duration::from_secs(30), async {
         let coin = "BTC";
 
