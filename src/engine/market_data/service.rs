@@ -1,8 +1,11 @@
-use super::events::QueuedMarketEvent;
-use super::manager::MarketDataManager;
 use std::time::{Duration, Instant};
+
 use tokio::sync::mpsc;
 use tokio::time;
+
+use super::candles::{Candle, CandleBuilder, CandleError, Timeframe};
+use super::events::{MarketEvent, QueuedMarketEvent};
+use super::manager::MarketDataManager;
 
 #[derive(Debug, Default)]
 pub struct ServiceStats {
@@ -17,6 +20,8 @@ pub struct ServiceStats {
 pub struct MarketDataService {
     manager: MarketDataManager,
     stats: ServiceStats,
+    candle_builder: Option<CandleBuilder>,
+    candle_errors: u64,
 }
 
 impl ServiceStats {
@@ -65,10 +70,25 @@ impl ServiceStats {
 
 impl MarketDataService {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            manager: MarketDataManager::new(),
+            stats: ServiceStats::default(),
+            candle_builder: Some(CandleBuilder::new(vec![
+                Timeframe::OneMinute,
+                Timeframe::FiveMinutes,
+                Timeframe::FifteenMinutes,
+                Timeframe::OneHour,
+                Timeframe::FourHours,
+            ])),
+            candle_errors: 0,
+        }
     }
 
-    pub async fn run(&mut self, mut receiver: mpsc::Receiver<QueuedMarketEvent>) {
+    pub async fn run(
+        &mut self,
+        mut receiver: mpsc::Receiver<QueuedMarketEvent>,
+        mut candle_sender: Option<mpsc::Sender<Candle>>,
+    ) {
         let mut report_interval = time::interval(Duration::from_secs(5));
 
         // The first interval tick happens immediately.
@@ -91,8 +111,29 @@ impl MarketDataService {
 
                     let started_at = Instant::now();
 
-                    self.manager.process_event(queued_event.event);
+                    if let MarketEvent::Trade(trade) = &queued_event.event {
+                      if let Some(builder) = self.candle_builder.as_mut() {
+                        match builder.process_trade(trade) {
+                          Ok(candles) => {
+                            for candle in candles {
+                              if let Some(sender) = candle_sender.as_ref() {
+                                if sender.send(candle).await.is_err() {
+                                  eprintln!("Candle consumer has disconnected.");
+                                  candle_sender = None;
+                                  break;
+                                }
+                              }
+                            }
+                          }
+                          Err(error) => {
+                            self.candle_errors += 1;
+                            eprintln!("Candle construction error: {:?}", error);
+                          }
+                        }
+                      }
+                    }
 
+                    self.manager.process_event(queued_event.event);
                     let processing_time = started_at.elapsed();
 
                     self.stats.record_processing(processing_time);
@@ -109,10 +150,6 @@ impl MarketDataService {
               }
             }
         }
-    }
-
-    pub fn manager(&self) -> &MarketDataManager {
-        &self.manager
     }
 
     fn report_market_data(&self, now: std::time::Instant) {
@@ -162,5 +199,13 @@ impl MarketDataService {
 
             println!("Maximum queue wait:     {:?}", self.stats.max_queue_wait());
         }
+    }
+
+    pub fn candle_errors(&self) -> u64 {
+        self.candle_errors
+    }
+
+    pub fn manager(&self) -> &MarketDataManager {
+        &self.manager
     }
 }
