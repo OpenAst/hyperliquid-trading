@@ -254,66 +254,57 @@ fn test_trade_feed_age() {
 
 #[test]
 fn test_market_data_statistics_count_received_events() {
-  let mut manager = MarketDataManager::new();
+    let mut manager = MarketDataManager::new();
 
-  manager.process_event_at(
-    MarketEvent::OrderBook(OrderBookSnapshot {
-      symbol: "BTC".to_string(),
-      timestamp: 100,
-      bids: vec![],
-      asks: vec![],
-    }),
-    Instant::now(),
-  );
+    manager.process_event_at(
+        MarketEvent::OrderBook(OrderBookSnapshot {
+            symbol: "BTC".to_string(),
+            timestamp: 100,
+            bids: vec![],
+            asks: vec![],
+        }),
+        Instant::now(),
+    );
 
-  manager.process_event_at(
-    MarketEvent::Bbo(BestBidOffer {
-      symbol: "BTC".to_string(),
-      timestamp: 100,
-      bid: None,
-      ask: None,
-    }),
-    Instant::now(),
-  );
+    manager.process_event_at(
+        MarketEvent::Bbo(BestBidOffer {
+            symbol: "BTC".to_string(),
+            timestamp: 100,
+            bid: None,
+            ask: None,
+        }),
+        Instant::now(),
+    );
 
-  let stats = manager.get_market_stats("BTC").unwrap();
+    let stats = manager.get_market_stats("BTC").unwrap();
 
-  assert_eq!(stats.l2_snapshots_received(), 1);
-  assert_eq!(stats.bbo_updates_received(), 1);
-  assert_eq!(stats.rejected_l2_snapshots(), 0);
-  assert_eq!(stats.rejected_bbo_updates(), 0);
+    assert_eq!(stats.l2_snapshots_received(), 1);
+    assert_eq!(stats.bbo_updates_received(), 1);
+    assert_eq!(stats.rejected_l2_snapshots(), 0);
+    assert_eq!(stats.rejected_bbo_updates(), 0);
 }
 
 #[test]
 fn test_market_data_statistics_count_rejected_snapshots() {
-  let mut manager = MarketDataManager::new();
+    let mut manager = MarketDataManager::new();
 
-  let snapshot = |timestamp| OrderBookSnapshot {
-    symbol: "BTC".to_string(),
-    timestamp,
-    bids: vec![],
-    asks: vec![],
-  };
+    let snapshot = |timestamp| OrderBookSnapshot {
+        symbol: "BTC".to_string(),
+        timestamp,
+        bids: vec![],
+        asks: vec![],
+    };
 
-  manager.process_event_at(
-    MarketEvent::OrderBook(snapshot(200)),
-    Instant::now(),
-  );
+    manager.process_event_at(MarketEvent::OrderBook(snapshot(200)), Instant::now());
 
-  manager.process_event_at(
-    MarketEvent::OrderBook(snapshot(100)),
-    Instant::now(),
-  );
+    manager.process_event_at(MarketEvent::OrderBook(snapshot(100)), Instant::now());
 
-  let stats = manager.get_market_stats("BTC").unwrap();
+    let stats = manager.get_market_stats("BTC").unwrap();
 
-  assert_eq!(stats.l2_snapshots_received(), 2);
-  assert_eq!(stats.rejected_l2_snapshots(), 1);
+    assert_eq!(stats.l2_snapshots_received(), 2);
+    assert_eq!(stats.rejected_l2_snapshots(), 1);
 
-  let state = manager.get_market_state("BTC").unwrap();
+    let state = manager.get_market_state("BTC").unwrap();
 
-  assert_eq!(
-    state.latest_order_book().unwrap().timestamp,
-    200
-  );
+    assert_eq!(state.latest_order_book().unwrap().timestamp, 200);
 }

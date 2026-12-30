@@ -114,6 +114,10 @@ impl MarketDataManager {
     pub fn get_market_stats(&self, symbol: &str) -> Option<&MarketDataStats> {
         self.stats.get(symbol)
     }
+
+    pub fn market_symbols(&self) -> impl Iterator<Item = &str> {
+        self.markets.keys().map(String::as_str)
+    }
 }
 
 impl MarketState {

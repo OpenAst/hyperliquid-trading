@@ -1,4 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
+use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -10,6 +11,7 @@ use crate::engine::market_data::events::MarketEvent;
 
 use super::market_data::{BboResponse, L2BookResponse, TradeMessage};
 use super::metadata::PerpPrecision;
+use crate::engine::market_data::events::QueuedMarketEvent;
 
 pub(crate) fn parse_market_events(
     text: &str,
@@ -64,7 +66,7 @@ pub(crate) fn is_pong_message(text: &str) -> Result<bool, serde_json::Error> {
 
 pub async fn connect_websocket(
     coin: &str,
-    sender: mpsc::Sender<MarketEvent>,
+    sender: mpsc::Sender<QueuedMarketEvent>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = "wss://api.hyperliquid.xyz/ws";
     let coin = coin.to_ascii_uppercase();
@@ -252,10 +254,18 @@ pub async fn connect_websocket(
                    match parse_market_events(&text, &precision) {
                       Ok(events) => {
                         for event in events {
-                          if let Err(error) = sender.send(event).await {
-                            eprintln!("Market-data receiver closed: {error}");
-                            return Ok(());
-                          }
+                          let permit = match sender.reserve().await {
+                            Ok(permit) => permit,
+                            Err(_) => {
+                              println!("Market data receiver closed.");
+                              return Ok(());
+                            }
+                          };
+
+                          permit.send(QueuedMarketEvent {
+                            event,
+                            enqueued_at: Instant::now(),
+                          });
                         }
 
                         retry_delay = std::time::Duration::from_secs(1);

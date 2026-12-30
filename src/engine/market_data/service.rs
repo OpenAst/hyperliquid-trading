@@ -1,11 +1,66 @@
-use tokio::sync::mpsc;
-
-use super::events::MarketEvent;
+use super::events::QueuedMarketEvent;
 use super::manager::MarketDataManager;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio::time;
+
+#[derive(Debug, Default)]
+pub struct ServiceStats {
+    events_processed: u64,
+    total_processing_time: Duration,
+    max_queue_depth: usize,
+    total_queue_wait: Duration,
+    max_queue_wait: Duration,
+}
 
 #[derive(Debug, Default)]
 pub struct MarketDataService {
     manager: MarketDataManager,
+    stats: ServiceStats,
+}
+
+impl ServiceStats {
+    pub fn events_processed(&self) -> u64 {
+        self.events_processed
+    }
+
+    pub fn average_processing_time(&self) -> Duration {
+        if self.events_processed == 0 {
+            return Duration::ZERO;
+        }
+
+        self.total_processing_time / self.events_processed as u32
+    }
+
+    pub fn max_queue_depth(&self) -> usize {
+        self.max_queue_depth
+    }
+
+    fn record_processing(&mut self, elapsed: Duration) {
+        self.events_processed += 1;
+        self.total_processing_time += elapsed;
+    }
+
+    fn record_queue_depth(&mut self, depth: usize) {
+        self.max_queue_depth = self.max_queue_depth.max(depth);
+    }
+
+    fn record_queue_wait(&mut self, elapsed: Duration) {
+        self.total_queue_wait += elapsed;
+        self.max_queue_wait = self.max_queue_wait.max(elapsed);
+    }
+
+    pub fn average_queue_wait(&self) -> Duration {
+        if self.events_processed == 0 {
+            return Duration::ZERO;
+        }
+
+        self.total_queue_wait / self.events_processed as u32
+    }
+
+    pub fn max_queue_wait(&self) -> Duration {
+        self.max_queue_wait
+    }
 }
 
 impl MarketDataService {
@@ -13,42 +68,99 @@ impl MarketDataService {
         Self::default()
     }
 
-    pub async fn run(&mut self, mut receiver: mpsc::Receiver<MarketEvent>) {
-        while let Some(event) = receiver.recv().await {
-            match &event {
-                MarketEvent::OrderBook(snapshot) => {
-                    let best_bid = snapshot.bids.first().map(|level| level.price);
-                    let best_ask = snapshot.asks.first().map(|level| level.price);
+    pub async fn run(&mut self, mut receiver: mpsc::Receiver<QueuedMarketEvent>) {
+        let mut report_interval = time::interval(Duration::from_secs(5));
 
-                    println!(
-                        "[L2] {} | Bid: {:?} | Ask: {:?} | Timestamp: {}",
-                        snapshot.symbol, best_bid, best_ask, snapshot.timestamp
-                    );
+        // The first interval tick happens immediately.
+        // Skip it so our first report comes after five seconds.
+        report_interval.tick().await;
+
+        loop {
+            tokio::select! {
+              event = receiver.recv() => {
+                match event {
+                  Some(queued_event) => {
+                    let queue_depth = receiver.len();
+
+                    self.stats.record_queue_depth(queue_depth);
+
+                    let queue_wait = Instant::now()
+                      .duration_since(queued_event.enqueued_at);
+
+                    self.stats.record_queue_wait(queue_wait);
+
+                    let started_at = Instant::now();
+
+                    self.manager.process_event(queued_event.event);
+
+                    let processing_time = started_at.elapsed();
+
+                    self.stats.record_processing(processing_time);
+                  }
+                  None => {
+                    println!("Market data channel closed.");
+                    break;
+                  }
                 }
+              }
 
-                MarketEvent::Bbo(bbo) => {
-                    let bid = bbo.bid.as_ref().map(|level| level.price);
-                    let ask = bbo.ask.as_ref().map(|level| level.price);
-
-                    println!(
-                        "[BBO] {} | Bid: {:?} | Ask: {:?} | Timestamp: {}",
-                        bbo.symbol, bid, ask, bbo.timestamp
-                    );
-                }
-
-                MarketEvent::Trade(trade) => {
-                    println!(
-                        "[TRADE] {} | Price: {} | Quantity: {} | Side: {:?} | ID: {}",
-                        trade.symbol, trade.price, trade.quantity, trade.side, trade.trade_id
-                    );
-                }
+              _ = report_interval.tick() => {
+                self.report_market_data(std::time::Instant::now());
+              }
             }
-
-            self.manager.process_event(event);
         }
     }
 
     pub fn manager(&self) -> &MarketDataManager {
         &self.manager
+    }
+
+    fn report_market_data(&self, now: std::time::Instant) {
+        for symbol in self.manager.market_symbols() {
+            let Some(state) = self.manager.get_market_state(symbol) else {
+                continue;
+            };
+
+            let Some(stats) = self.manager.get_market_stats(symbol) else {
+                continue;
+            };
+
+            let l2_status = match state.is_order_book_stale(now, Duration::from_secs(10)) {
+                Some(false) => "Fresh",
+                Some(true) => "Stale",
+                None => "Not received",
+            };
+
+            let bbo_status = match state.is_bbo_stale(now, Duration::from_secs(5)) {
+                Some(false) => "Fresh",
+                Some(true) => "Stale",
+                None => "Not received",
+            };
+
+            println!("\n========== {} MARKET DATA ==========", symbol);
+            println!("L2 snapshots received:  {}", stats.l2_snapshots_received());
+            println!("BBO updates received:   {}", stats.bbo_updates_received());
+            println!("Public trades received: {}", stats.public_trades_received());
+            println!("Rejected L2 snapshots:  {}", stats.rejected_l2_snapshots());
+            println!("Rejected BBO updates:   {}", stats.rejected_bbo_updates());
+            println!("L2 status:              {}", l2_status);
+            println!("BBO status:             {}", bbo_status);
+            println!("====================================");
+
+            println!("\n========== SERVICE PERFORMANCE ==========");
+            println!("Events processed:       {}", self.stats.events_processed());
+            println!(
+                "Average processing time: {:?}",
+                self.stats.average_processing_time()
+            );
+            println!("Maximum queue depth:    {}", self.stats.max_queue_depth());
+            println!("=========================================");
+            println!(
+                "Average queue wait:     {:?}",
+                self.stats.average_queue_wait()
+            );
+
+            println!("Maximum queue wait:     {:?}", self.stats.max_queue_wait());
+        }
     }
 }

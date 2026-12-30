@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarketLevel {
     pub price: u64,
@@ -42,4 +44,10 @@ pub enum MarketEvent {
     OrderBook(OrderBookSnapshot),
     Bbo(BestBidOffer),
     Trade(PublicTrade),
+}
+
+#[derive(Debug)]
+pub struct QueuedMarketEvent {
+    pub event: MarketEvent,
+    pub enqueued_at: Instant,
 }

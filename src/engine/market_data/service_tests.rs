@@ -1,7 +1,9 @@
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 use super::events::{MarketEvent, MarketLevel, OrderBookSnapshot};
 use super::service::MarketDataService;
+use crate::engine::market_data::events::QueuedMarketEvent;
 
 fn create_snapshot(symbol: &str, timestamp: u64) -> OrderBookSnapshot {
     OrderBookSnapshot {
@@ -23,11 +25,15 @@ fn create_snapshot(symbol: &str, timestamp: u64) -> OrderBookSnapshot {
 #[tokio::test]
 async fn test_service_processes_received_order_book_event() {
     let (sender, receiver) = mpsc::channel(10);
-
     let mut service = MarketDataService::new();
 
+    let snapshot = create_snapshot("BTC", 100);
+
     sender
-        .send(MarketEvent::OrderBook(create_snapshot("BTC", 100)))
+        .send(QueuedMarketEvent {
+            event: MarketEvent::OrderBook(snapshot),
+            enqueued_at: Instant::now(),
+        })
         .await
         .unwrap();
 
@@ -43,16 +49,24 @@ async fn test_service_processes_received_order_book_event() {
 #[tokio::test]
 async fn test_service_processes_multiple_symbols() {
     let (sender, receiver) = mpsc::channel(10);
-
     let mut service = MarketDataService::new();
 
+    let btc_snapshot = create_snapshot("BTC", 100);
+    let eth_snapshot = create_snapshot("ETH", 200);
+
     sender
-        .send(MarketEvent::OrderBook(create_snapshot("BTC", 100)))
+        .send(QueuedMarketEvent {
+            event: MarketEvent::OrderBook(btc_snapshot),
+            enqueued_at: Instant::now(),
+        })
         .await
         .unwrap();
 
     sender
-        .send(MarketEvent::OrderBook(create_snapshot("ETH", 200)))
+        .send(QueuedMarketEvent {
+            event: MarketEvent::OrderBook(eth_snapshot),
+            enqueued_at: Instant::now(),
+        })
         .await
         .unwrap();
 
