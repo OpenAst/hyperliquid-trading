@@ -86,9 +86,9 @@ impl TradeMessage {
             _ => return Err(DecimalConversionError::InvalidFormat),
         };
 
-        let price = parse_scaled_decimal(&self.px, precision.price_decimals,)?;
+        let price = parse_scaled_decimal(&self.px, precision.price_decimals)?;
 
-        let quantity = parse_scaled_decimal(&self.sz, precision.quantity_decimals,)?;
+        let quantity = parse_scaled_decimal(&self.sz, precision.quantity_decimals)?;
 
         Ok(PublicTrade {
             symbol: self.coin.clone(),
