@@ -1,5 +1,9 @@
+use crate::engine::market_data::candles::{Candle, Timeframe};
 use crate::engine::market_data::events::AggressorSide;
+use crate::exchange::hyperliquid::conversion::CandleConversionError;
+use crate::exchange::hyperliquid::market_data::CandleSnapshot;
 use crate::exchange::hyperliquid::market_data::{BboResponse, TradeMessage};
+use crate::exchange::hyperliquid::metadata::PerpPrecision;
 use crate::exchange::hyperliquid::*;
 
 fn test_precision() -> PerpPrecision {
@@ -280,4 +284,72 @@ fn test_convert_trade_rejects_invalid_side() {
     let precision = test_precision();
 
     assert!(trade.to_public_trade(&precision).is_err());
+}
+
+fn test_snapshot() -> CandleSnapshot {
+    CandleSnapshot {
+        close_time: 299_999,
+        c: "101.0".to_string(),
+        h: "105.0".to_string(),
+        i: "5m".to_string(),
+        l: "99.0".to_string(),
+        n: 12,
+        o: "100.0".to_string(),
+        s: "BTC".to_string(),
+        t: 0,
+        v: "2.500".to_string(),
+    }
+}
+
+#[test]
+fn converts_snapshot_into_internal_candle() {
+    let snapshot = test_snapshot();
+
+    let candle = snapshot
+        .to_candle("BTC", Timeframe::FiveMinutes, &test_precision())
+        .unwrap();
+
+    assert_eq!(
+        candle,
+        Candle {
+            symbol: "BTC".to_string(),
+            timeframe: Timeframe::FiveMinutes,
+            start_time: 0,
+            end_time: 300_000,
+            open: 100_000,
+            high: 105_000,
+            low: 99_000,
+            close: 101_000,
+            volume: 2_500,
+            trade_count: 12,
+        }
+    );
+}
+
+#[test]
+fn rejects_wrong_symbol() {
+    let snapshot = test_snapshot();
+
+    let result = snapshot.to_candle("ETH", Timeframe::FiveMinutes, &test_precision());
+
+    assert_eq!(result, Err(CandleConversionError::WrongSymbol));
+}
+
+#[test]
+fn rejects_wrong_interval() {
+    let snapshot = test_snapshot();
+
+    let result = snapshot.to_candle("BTC", Timeframe::FifteenMinutes, &test_precision());
+
+    assert_eq!(result, Err(CandleConversionError::WrongInterval));
+}
+
+#[test]
+fn rejects_invalid_ohlc() {
+    let mut snapshot = test_snapshot();
+    snapshot.h = "98.0".to_string();
+
+    let result = snapshot.to_candle("BTC", Timeframe::FiveMinutes, &test_precision());
+
+    assert_eq!(result, Err(CandleConversionError::InvalidOhlc));
 }

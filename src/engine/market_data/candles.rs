@@ -21,6 +21,16 @@ impl Timeframe {
             Self::FourHours => 14_400_000,
         }
     }
+
+    pub fn exchange_interval(&self) -> &'static str {
+        match self {
+            Self::OneMinute => "1m",
+            Self::FiveMinutes => "5m",
+            Self::FifteenMinutes => "15m",
+            Self::OneHour => "1h",
+            Self::FourHours => "4h",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

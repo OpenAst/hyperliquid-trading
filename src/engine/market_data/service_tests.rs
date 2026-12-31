@@ -28,7 +28,7 @@ fn create_snapshot(symbol: &str, timestamp: u64) -> OrderBookSnapshot {
 async fn test_service_processes_received_order_book_event() {
     let (sender, receiver) = mpsc::channel(10);
     let (candle_sender, _candle_receiver) = mpsc::channel(10);
-    
+
     let mut service = MarketDataService::new();
 
     let snapshot = create_snapshot("BTC", 100);
@@ -53,7 +53,7 @@ async fn test_service_processes_received_order_book_event() {
 #[tokio::test]
 async fn test_service_processes_multiple_symbols() {
     let mut service = MarketDataService::new();
-    
+
     let (candle_sender, _candle_receiver) = mpsc::channel(10);
     let (sender, receiver) = mpsc::channel(10);
 

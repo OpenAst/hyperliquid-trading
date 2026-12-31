@@ -2,9 +2,80 @@ use super::errors::DecimalConversionError;
 use super::market_data::{BboResponse, L2BookResponse, PriceLevel, TradeMessage};
 use super::metadata::PerpPrecision;
 
+use super::market_data::CandleSnapshot;
+use crate::engine::market_data::candles::{Candle, Timeframe};
 use crate::engine::market_data::events::{
     AggressorSide, BestBidOffer, MarketLevel, OrderBookSnapshot, PublicTrade,
 };
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CandleConversionError {
+    WrongSymbol,
+    WrongInterval,
+    InvalidTimeRange,
+    InvalidOhlc,
+    TimestampOverflow,
+    Decimal(DecimalConversionError),
+}
+
+impl CandleSnapshot {
+    pub fn to_candle(
+        &self,
+        expected_coin: &str,
+        timeframe: Timeframe,
+        precision: &PerpPrecision,
+    ) -> Result<Candle, CandleConversionError> {
+        if self.s != expected_coin {
+            return Err(CandleConversionError::WrongSymbol);
+        }
+
+        if self.i != timeframe.exchange_interval() {
+            return Err(CandleConversionError::WrongInterval);
+        }
+
+        let expected_end = self
+            .t
+            .checked_add(timeframe.duration_ms())
+            .ok_or(CandleConversionError::TimestampOverflow)?;
+
+        let end_time = self
+            .close_time
+            .checked_add(1)
+            .ok_or(CandleConversionError::TimestampOverflow)?;
+
+        if end_time != expected_end {
+            return Err(CandleConversionError::InvalidTimeRange);
+        }
+
+        let open = parse_scaled_decimal(&self.o, precision.price_decimals)
+            .map_err(CandleConversionError::Decimal)?;
+        let high = parse_scaled_decimal(&self.h, precision.price_decimals)
+            .map_err(CandleConversionError::Decimal)?;
+        let low = parse_scaled_decimal(&self.l, precision.price_decimals)
+            .map_err(CandleConversionError::Decimal)?;
+        let close = parse_scaled_decimal(&self.c, precision.price_decimals)
+            .map_err(CandleConversionError::Decimal)?;
+        let volume = parse_scaled_decimal(&self.v, precision.quantity_decimals)
+            .map_err(CandleConversionError::Decimal)?;
+
+        if low > high || low > open || low > close || high < open || high < close {
+            return Err(CandleConversionError::InvalidOhlc);
+        }
+
+        Ok(Candle {
+            symbol: self.s.clone(),
+            timeframe,
+            start_time: self.t,
+            end_time,
+            open,
+            high,
+            low,
+            close,
+            volume,
+            trade_count: self.n,
+        })
+    }
+}
 
 impl PriceLevel {
     pub fn to_market_price_level(

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::time;
 
-use super::candles::{Candle, CandleBuilder, CandleError, Timeframe};
+use super::candles::{Candle, CandleBuilder, Timeframe};
 use super::events::{MarketEvent, QueuedMarketEvent};
 use super::manager::MarketDataManager;
 

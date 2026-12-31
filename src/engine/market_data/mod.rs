@@ -1,5 +1,6 @@
 pub mod candles;
 pub mod events;
+pub mod history;
 pub mod manager;
 pub mod service;
 
@@ -11,3 +12,6 @@ mod service_tests;
 
 #[cfg(test)]
 mod candles_tests;
+
+#[cfg(test)]
+mod history_tests;
