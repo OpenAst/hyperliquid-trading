@@ -1,3 +1,4 @@
+pub mod fvg;
 pub mod ict_analyzer;
 pub mod liquidity;
 pub mod mss;
@@ -20,3 +21,6 @@ mod ict_analyzer_tests;
 
 #[cfg(test)]
 mod mss_tests;
+
+#[cfg(test)]
+mod fvg_tests;

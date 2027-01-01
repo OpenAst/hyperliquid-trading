@@ -1,15 +1,65 @@
+use std::collections::VecDeque;
+
 use crate::engine::market_data::candles::Candle;
 
+use super::fvg::{
+    FairValueGap, FvgDetector, FvgDirection, FvgError, FvgMitigationEvent, FvgTracker,
+};
 use super::liquidity::{LiquiditySide, LiquiditySweep, LiquidityTracker};
-use super::mss::{MarketStructureShift, MssDetector};
+use super::mss::{MarketStructureShift, MssDetector, MssDirection};
 use super::swing_manager::SwingDetectorManager;
 use super::swings::{SwingError, SwingType};
+
+const MAX_FVG_WAIT_CANDLES: usize = 20;
+const MAX_COMPLETED_SETUPS: usize = 500;
+const MAX_RECORDED_MSS: usize = 500;
+const MAX_RECORDED_MITIGATION_EVENTS: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IctSetup {
+    pub symbol: String,
+    pub timeframe: crate::engine::market_data::candles::Timeframe,
+    pub direction: MssDirection,
+    pub mss: MarketStructureShift,
+    pub fvg: FairValueGap,
+}
+
+#[derive(Debug)]
+pub enum IctAnalyzerError {
+    Swing(SwingError),
+    Fvg(FvgError),
+}
+
+impl From<SwingError> for IctAnalyzerError {
+    fn from(error: SwingError) -> Self {
+        Self::Swing(error)
+    }
+}
+
+impl From<FvgError> for IctAnalyzerError {
+    fn from(error: FvgError) -> Self {
+        Self::Fvg(error)
+    }
+}
+
+#[derive(Debug)]
+struct PendingSetup {
+    mss: MarketStructureShift,
+    confirmation_candle_start: u64,
+    candles_waited: usize,
+}
 
 #[derive(Debug, Default)]
 pub struct IctAnalyzer {
     swing_manager: SwingDetectorManager,
     liquidity_tracker: LiquidityTracker,
     mss_detector: MssDetector,
+    fvg_detector: FvgDetector,
+    pending_setups: VecDeque<PendingSetup>,
+    detected_mss: VecDeque<MarketStructureShift>,
+    completed_setups: VecDeque<IctSetup>,
+    fvg_tracker: FvgTracker,
+    mitigation_events: VecDeque<FvgMitigationEvent>,
 }
 
 impl IctAnalyzer {
@@ -17,15 +67,59 @@ impl IctAnalyzer {
         Self::default()
     }
 
-    pub fn process_candle(&mut self, candle: Candle) -> Result<Vec<LiquiditySweep>, SwingError> {
-        // Process previously registered MSS setups.
+    pub fn process_candle(
+        &mut self,
+        candle: Candle,
+    ) -> Result<Vec<LiquiditySweep>, IctAnalyzerError> {
+        // Update previously detected FVGs before detecting new ones.
+        let mitigation_events = self.fvg_tracker.process_candle(&candle);
+
+        for event in mitigation_events {
+            if self.mitigation_events.len() == MAX_RECORDED_MITIGATION_EVENTS {
+                self.mitigation_events.pop_front();
+            }
+
+            self.mitigation_events.push_back(event);
+        }
+        // First, process MSS confirmations from earlier sweeps.
         self.mss_detector.process_candle(&candle);
 
-        // Check existing liquidity levels for sweeps.
+        // Capture newly confirmed MSS events for FVG matching.
+        let confirmed_mss = self.mss_detector.take_confirmed();
+
+        for mss in confirmed_mss {
+            let confirmation_candle_start = mss
+                .confirmation_time
+                .checked_sub(candle.timeframe.duration_ms())
+                .unwrap_or(mss.confirmation_time);
+
+            if self.detected_mss.len() == MAX_RECORDED_MSS {
+                self.detected_mss.pop_front();
+            }
+
+            self.detected_mss.push_back(mss.clone());
+
+            self.pending_setups.push_back(PendingSetup {
+                mss,
+                confirmation_candle_start,
+                candles_waited: 0,
+            });
+        }
+
+        let detected_fvg = self.fvg_detector.process_candle(candle.clone())?;
+
+        if let Some(fvg) = detected_fvg {
+            // Track the FVG for future mitigation updates.
+            self.fvg_tracker.register(fvg.clone());
+
+            // Preserve the existing MSS-to-FVG matching behaviour.
+            self.match_fvg_to_mss(fvg);
+        }
+        self.advance_pending_setups(&candle);
+
+        // Process liquidity sweeps.
         let sweeps = self.liquidity_tracker.process_candle(&candle);
 
-        // For each sweep, capture the opposite swing structure
-        // that was already confirmed before this candle.
         for sweep in &sweeps {
             let target_type = match sweep.side {
                 LiquiditySide::SellSide => SwingType::High,
@@ -51,15 +145,76 @@ impl IctAnalyzer {
             }
         }
 
-        // Detect newly confirmed swing points.
+        // Register newly confirmed swings after processing existing liquidity.
         let swings = self.swing_manager.process_candle(candle)?;
 
-        // Register newly confirmed swings as liquidity levels.
         for swing in swings {
             self.liquidity_tracker.add_swing(swing);
         }
 
         Ok(sweeps)
+    }
+
+    fn match_fvg_to_mss(&mut self, fvg: FairValueGap) {
+        let matching_index = self
+            .pending_setups
+            .iter()
+            .enumerate()
+            .filter(|(_, pending)| {
+                let direction_matches = match pending.mss.direction {
+                    MssDirection::Bullish => fvg.direction == FvgDirection::Bullish,
+                    MssDirection::Bearish => fvg.direction == FvgDirection::Bearish,
+                };
+
+                let same_market =
+                    pending.mss.symbol == fvg.symbol && pending.mss.timeframe == fvg.timeframe;
+
+                let formed_after_confirmation = fvg.formed_at >= pending.confirmation_candle_start;
+
+                same_market && direction_matches && formed_after_confirmation
+            })
+            .max_by_key(|(_, pending)| pending.mss.confirmation_time)
+            .map(|(index, _)| index);
+
+        if let Some(index) = matching_index {
+            let pending = self
+                .pending_setups
+                .remove(index)
+                .expect("matching index must exist");
+
+            if self.completed_setups.len() == MAX_COMPLETED_SETUPS {
+                self.completed_setups.pop_front();
+            }
+
+            self.completed_setups.push_back(IctSetup {
+                symbol: fvg.symbol.clone(),
+                timeframe: fvg.timeframe,
+                direction: pending.mss.direction,
+                mss: pending.mss,
+                fvg,
+            });
+        }
+    }
+
+    fn advance_pending_setups(&mut self, candle: &Candle) {
+        let mut remaining = VecDeque::new();
+
+        while let Some(mut pending) = self.pending_setups.pop_front() {
+            let same_market =
+                pending.mss.symbol == candle.symbol && pending.mss.timeframe == candle.timeframe;
+
+            let after_confirmation = candle.start_time > pending.confirmation_candle_start;
+
+            if same_market && after_confirmation {
+                pending.candles_waited += 1;
+            }
+
+            if pending.candles_waited < MAX_FVG_WAIT_CANDLES {
+                remaining.push_back(pending);
+            }
+        }
+
+        self.pending_setups = remaining;
     }
 
     pub fn swing_manager(&self) -> &SwingDetectorManager {
@@ -75,6 +230,49 @@ impl IctAnalyzer {
     }
 
     pub fn take_mss_events(&mut self) -> Vec<MarketStructureShift> {
-        self.mss_detector.take_confirmed()
+        self.detected_mss.drain(..).collect()
+    }
+
+    pub fn take_setups(&mut self) -> Vec<IctSetup> {
+        self.completed_setups.drain(..).collect()
+    }
+
+    pub fn pending_setup_count(&self) -> usize {
+        self.pending_setups.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_pending_setup_for_test(
+        &mut self,
+        mss: MarketStructureShift,
+        confirmation_candle_start: u64,
+    ) {
+        self.pending_setups.push_back(PendingSetup {
+            mss,
+            confirmation_candle_start,
+            candles_waited: 0,
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_pending_setups_for_test(&mut self, candle: &Candle) {
+        self.advance_pending_setups(candle);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn match_fvg_to_mss_for_test(&mut self, fvg: FairValueGap) {
+        self.match_fvg_to_mss(fvg);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_confirmation_times_for_test(&self) -> Vec<u64> {
+        self.pending_setups
+            .iter()
+            .map(|pending| pending.mss.confirmation_time)
+            .collect()
+    }
+
+    pub fn take_fvg_mitigation_events(&mut self) -> Vec<FvgMitigationEvent> {
+        self.mitigation_events.drain(..).collect()
     }
 }
