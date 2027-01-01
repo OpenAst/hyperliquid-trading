@@ -1,6 +1,9 @@
 use crate::engine::market_data::candles::{Candle, Timeframe};
 
-use super::fvg::{FairValueGap, FvgDetector, FvgDirection, FvgError, FvgTracker, MitigationLevel};
+use super::fvg::{
+    EntryModel, FairValueGap, FvgDetector, FvgDirection, FvgError, FvgMitigationEvent, FvgTracker,
+    MitigationLevel,
+};
 
 fn test_candle(start_time: u64, high: u64, low: u64, close: u64) -> Candle {
     Candle {
@@ -235,4 +238,98 @@ fn fvg_formation_candle_does_not_count_as_mitigation() {
     let events = tracker.process_candle(&mitigation_test_candle(0, 115, 100));
 
     assert!(events.is_empty());
+}
+#[test]
+fn calculates_bullish_fvg_entry_prices() {
+    let gap = FairValueGap {
+        symbol: "BTC".to_string(),
+        timeframe: Timeframe::FiveMinutes,
+        direction: FvgDirection::Bullish,
+        lower_price: 100,
+        upper_price: 110,
+        formed_at: 300_000,
+    };
+
+    assert_eq!(
+        gap.calculate_entry_price(EntryModel::TwentyFivePercent),
+        Some(107)
+    );
+
+    assert_eq!(
+        gap.calculate_entry_price(EntryModel::FiftyPercent),
+        Some(105)
+    );
+
+    assert_eq!(
+        gap.calculate_entry_price(EntryModel::SeventyPercent),
+        Some(103)
+    );
+}
+
+#[test]
+fn calculates_bearish_fvg_entry_prices() {
+    let gap = FairValueGap {
+        symbol: "BTC".to_string(),
+        timeframe: Timeframe::FiveMinutes,
+        direction: FvgDirection::Bearish,
+        lower_price: 100,
+        upper_price: 110,
+        formed_at: 300_000,
+    };
+
+    assert_eq!(
+        gap.calculate_entry_price(EntryModel::TwentyFivePercent),
+        Some(103)
+    );
+
+    assert_eq!(
+        gap.calculate_entry_price(EntryModel::FiftyPercent),
+        Some(105)
+    );
+
+    assert_eq!(
+        gap.calculate_entry_price(EntryModel::SeventyPercent),
+        Some(107)
+    );
+}
+
+#[test]
+fn generates_three_independent_entry_candidates() {
+    let gap = FairValueGap {
+        symbol: "BTC".to_string(),
+        timeframe: Timeframe::FiveMinutes,
+        direction: FvgDirection::Bullish,
+        lower_price: 100,
+        upper_price: 110,
+        formed_at: 300_000,
+    };
+
+    let candidates = gap.entry_candidates();
+
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0].entry_price, 107);
+    assert_eq!(candidates[1].entry_price, 105);
+    assert_eq!(candidates[2].entry_price, 103);
+}
+
+#[test]
+fn mitigation_event_creates_matching_entry_trigger() {
+    let gap = FairValueGap {
+        symbol: "BTC".to_string(),
+        timeframe: Timeframe::FiveMinutes,
+        direction: FvgDirection::Bullish,
+        lower_price: 100,
+        upper_price: 110,
+        formed_at: 0,
+    };
+
+    let event = FvgMitigationEvent {
+        fvg: gap,
+        level: MitigationLevel::FiftyPercent,
+    };
+
+    let trigger = event.entry_trigger().unwrap();
+
+    assert_eq!(trigger.model, EntryModel::FiftyPercent);
+    assert_eq!(trigger.entry_price, 105);
 }

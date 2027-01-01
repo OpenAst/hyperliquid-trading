@@ -21,6 +21,29 @@ pub struct FairValueGap {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryModel {
+    TwentyFivePercent,
+    FiftyPercent,
+    SeventyPercent,
+}
+
+impl EntryModel {
+    pub fn basis_points(&self) -> u32 {
+        match self {
+            Self::TwentyFivePercent => 2_500,
+            Self::FiftyPercent => 5_000,
+            Self::SeventyPercent => 7_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryCandidate {
+    pub model: EntryModel,
+    pub entry_price: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MitigationLevel {
     TwentyFivePercent,
     FiftyPercent,
@@ -51,6 +74,11 @@ pub struct TrackedFvg {
     pub max_mitigation_bps: u32,
 }
 
+#[derive(Debug, Default)]
+pub struct FvgTracker {
+    active: HashMap<(String, Timeframe), VecDeque<TrackedFvg>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FvgError {
     OutOfOrderCandle,
@@ -60,6 +88,46 @@ pub enum FvgError {
 #[derive(Debug, Default)]
 pub struct FvgDetector {
     candles: HashMap<(String, Timeframe), VecDeque<Candle>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FvgEntryTrigger {
+    pub fvg: FairValueGap,
+    pub model: EntryModel,
+    pub entry_price: u64,
+}
+
+impl FairValueGap {
+    pub fn calculate_entry_price(&self, model: EntryModel) -> Option<u64> {
+        let width = self.upper_price.checked_sub(self.lower_price)?;
+
+        if width == 0 {
+            return None;
+        }
+
+        let penetration = (u128::from(width) * u128::from(model.basis_points()) + 5_000) / 10_000;
+
+        let penetration = u64::try_from(penetration).ok()?;
+
+        match self.direction {
+            FvgDirection::Bullish => self.upper_price.checked_sub(penetration),
+            FvgDirection::Bearish => self.lower_price.checked_add(penetration),
+        }
+    }
+
+    pub fn entry_candidates(&self) -> Vec<EntryCandidate> {
+        [
+            EntryModel::TwentyFivePercent,
+            EntryModel::FiftyPercent,
+            EntryModel::SeventyPercent,
+        ]
+        .into_iter()
+        .filter_map(|model| {
+            self.calculate_entry_price(model)
+                .map(|entry_price| EntryCandidate { model, entry_price })
+        })
+        .collect()
+    }
 }
 
 impl FvgDetector {
@@ -124,11 +192,6 @@ impl FvgDetector {
 
         Ok(gap)
     }
-}
-
-#[derive(Debug, Default)]
-pub struct FvgTracker {
-    active: HashMap<(String, Timeframe), VecDeque<TrackedFvg>>,
 }
 
 impl FvgTracker {
@@ -209,5 +272,24 @@ impl FvgTracker {
         self.active
             .get(&(symbol.to_string(), timeframe))
             .map_or(0, |gaps| gaps.len())
+    }
+}
+
+impl FvgMitigationEvent {
+    pub fn entry_trigger(&self) -> Option<FvgEntryTrigger> {
+        let model = match self.level {
+            MitigationLevel::TwentyFivePercent => EntryModel::TwentyFivePercent,
+            MitigationLevel::FiftyPercent => EntryModel::FiftyPercent,
+            MitigationLevel::SeventyPercent => EntryModel::SeventyPercent,
+            MitigationLevel::FullyMitigated => return None,
+        };
+
+        let entry_price = self.fvg.calculate_entry_price(model)?;
+
+        Some(FvgEntryTrigger {
+            fvg: self.fvg.clone(),
+            model,
+            entry_price,
+        })
     }
 }
