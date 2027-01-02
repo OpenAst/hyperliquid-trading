@@ -323,10 +323,6 @@ impl IctAnalyzer {
                 fvg,
             };
 
-            if self.completed_setups.len() == MAX_COMPLETED_SETUPS {
-                self.completed_setups.pop_front();
-            }
-
             self.completed_setups.push_back(setup.clone());
 
             if self.pending_fvg_entry_setups.len() == MAX_COMPLETED_SETUPS {

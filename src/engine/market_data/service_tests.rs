@@ -1,11 +1,11 @@
 use std::time::Instant;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::candles::Timeframe;
-
 use super::events::{AggressorSide, MarketEvent, MarketLevel, OrderBookSnapshot, PublicTrade};
 use super::service::MarketDataService;
 use crate::engine::market_data::events::QueuedMarketEvent;
+use crate::shutdown::ShutdownReason;
 
 fn create_snapshot(symbol: &str, timestamp: u64) -> OrderBookSnapshot {
     OrderBookSnapshot {
@@ -28,6 +28,7 @@ fn create_snapshot(symbol: &str, timestamp: u64) -> OrderBookSnapshot {
 async fn test_service_processes_received_order_book_event() {
     let (sender, receiver) = mpsc::channel(10);
     let (candle_sender, _candle_receiver) = mpsc::channel(10);
+    let (_shutdown_sender, shutdown_receiver) = watch::channel::<Option<ShutdownReason>>(None);
 
     let mut service = MarketDataService::new();
 
@@ -43,7 +44,10 @@ async fn test_service_processes_received_order_book_event() {
 
     drop(sender);
 
-    service.run(receiver, Some(candle_sender)).await;
+    service
+        .run(receiver, Some(candle_sender), shutdown_receiver)
+        .await
+        .unwrap();
 
     let state = service.manager().get_market_state("BTC").unwrap();
 
@@ -56,6 +60,7 @@ async fn test_service_processes_multiple_symbols() {
 
     let (candle_sender, _candle_receiver) = mpsc::channel(10);
     let (sender, receiver) = mpsc::channel(10);
+    let (_shutdown_sender, shutdown_receiver) = watch::channel::<Option<ShutdownReason>>(None);
 
     let btc_snapshot = create_snapshot("BTC", 100);
     let eth_snapshot = create_snapshot("ETH", 200);
@@ -78,15 +83,20 @@ async fn test_service_processes_multiple_symbols() {
 
     drop(sender);
 
-    service.run(receiver, Some(candle_sender)).await;
+    service
+        .run(receiver, Some(candle_sender), shutdown_receiver)
+        .await
+        .unwrap();
 
     assert!(service.manager().get_market_state("BTC").is_some());
     assert!(service.manager().get_market_state("ETH").is_some());
 }
+
 #[tokio::test]
 async fn test_service_sends_completed_candles_through_channel() {
     let (sender, receiver) = mpsc::channel(10);
     let (candle_sender, mut candle_receiver) = mpsc::channel(10);
+    let (_shutdown_sender, shutdown_receiver) = watch::channel::<Option<ShutdownReason>>(None);
 
     let mut service = MarketDataService::new();
 
@@ -129,7 +139,10 @@ async fn test_service_sends_completed_candles_through_channel() {
 
     drop(sender);
 
-    service.run(receiver, Some(candle_sender)).await;
+    service
+        .run(receiver, Some(candle_sender), shutdown_receiver)
+        .await
+        .unwrap();
 
     let mut completed_candles = Vec::new();
 
@@ -148,4 +161,66 @@ async fn test_service_sends_completed_candles_through_channel() {
     assert_eq!(one_minute_candle.close, 90_100);
     assert_eq!(one_minute_candle.volume, 800);
     assert_eq!(one_minute_candle.trade_count, 2);
+}
+
+#[tokio::test]
+async fn test_service_drains_queue_on_normal_shutdown() {
+    let mut service = MarketDataService::new();
+
+    let (candle_sender, _candle_receiver) = mpsc::channel(10);
+    let (sender, receiver) = mpsc::channel(10);
+    let (_shutdown_sender, shutdown_receiver) = watch::channel::<Option<ShutdownReason>>(None);
+
+    sender
+        .send(QueuedMarketEvent {
+            event: MarketEvent::OrderBook(create_snapshot("BTC", 100)),
+            enqueued_at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+    drop(sender);
+
+    service
+        .run(receiver, Some(candle_sender), shutdown_receiver)
+        .await
+        .unwrap();
+
+    assert!(
+        service.manager().get_market_state("BTC").is_some(),
+        "BTC snapshot should be processed before normal shutdown"
+    );
+}
+
+#[tokio::test]
+async fn test_service_stops_immediately_on_market_data_gap() {
+    let mut service = MarketDataService::new();
+
+    let (candle_sender, _candle_receiver) = mpsc::channel(10);
+    let (sender, receiver) = mpsc::channel(10);
+    let (shutdown_sender, shutdown_receiver) = watch::channel::<Option<ShutdownReason>>(None);
+
+    sender
+        .send(QueuedMarketEvent {
+            event: MarketEvent::OrderBook(create_snapshot("BTC", 100)),
+            enqueued_at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+    shutdown_sender
+        .send(Some(ShutdownReason::MarketDataGap))
+        .unwrap();
+
+    drop(sender);
+
+    service
+        .run(receiver, Some(candle_sender), shutdown_receiver)
+        .await
+        .unwrap();
+
+    assert!(
+        service.manager().get_market_state("BTC").is_none(),
+        "BTC snapshot should not be processed after a market-data gap"
+    );
 }

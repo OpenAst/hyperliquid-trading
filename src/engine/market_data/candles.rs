@@ -1,6 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::events::PublicTrade;
+
+const MAX_RECENT_TRADE_IDS_PER_SYMBOL: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Timeframe {
@@ -104,7 +106,33 @@ pub struct CandleBuilder {
     timeframes: Vec<Timeframe>,
     active_candles: HashMap<(String, Timeframe), Candle>,
     last_trade_timestamps: HashMap<String, u64>,
-    seen_trade_ids: HashMap<String, HashSet<u64>>,
+    seen_trade_ids: HashMap<String, RecentTradeIds>,
+}
+
+#[derive(Debug, Default)]
+struct RecentTradeIds {
+    ids: HashSet<u64>,
+    insertion_order: VecDeque<u64>,
+}
+
+impl RecentTradeIds {
+    fn contains(&self, trade_id: u64) -> bool {
+        self.ids.contains(&trade_id)
+    }
+
+    fn insert(&mut self, trade_id: u64) {
+        if !self.ids.insert(trade_id) {
+            return;
+        }
+
+        self.insertion_order.push_back(trade_id);
+
+        while self.insertion_order.len() > MAX_RECENT_TRADE_IDS_PER_SYMBOL {
+            if let Some(expired_id) = self.insertion_order.pop_front() {
+                self.ids.remove(&expired_id);
+            }
+        }
+    }
 }
 
 impl CandleBuilder {
@@ -121,7 +149,7 @@ impl CandleBuilder {
         if self
             .seen_trade_ids
             .get(&trade.symbol)
-            .is_some_and(|ids| ids.contains(&trade.trade_id))
+            .is_some_and(|ids| ids.contains(trade.trade_id))
         {
             return Err(CandleError::DuplicateTrade);
         }

@@ -1,6 +1,7 @@
+use crate::shutdown::ShutdownReason;
 use futures_util::{SinkExt, StreamExt};
-use std::time::Instant;
-use tokio::sync::mpsc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use super::heartbeat::{Heartbeat, PongOutcome};
@@ -8,10 +9,10 @@ use super::metadata::fetch_perp_metadata;
 use super::metadata::{find_perp_asset, get_perp_precision};
 
 use crate::engine::market_data::events::MarketEvent;
+use crate::engine::market_data::events::QueuedMarketEvent;
 
 use super::market_data::{BboResponse, L2BookResponse, TradeMessage};
 use super::metadata::PerpPrecision;
-use crate::engine::market_data::events::QueuedMarketEvent;
 
 pub(crate) fn parse_market_events(
     text: &str,
@@ -20,7 +21,6 @@ pub(crate) fn parse_market_events(
     let value: serde_json::Value = serde_json::from_str(text)?;
 
     let channel = value["channel"].as_str().unwrap_or("");
-
     let data = &value["data"];
 
     let mut events = Vec::new();
@@ -67,9 +67,14 @@ pub(crate) fn is_pong_message(text: &str) -> Result<bool, serde_json::Error> {
 pub async fn connect_websocket(
     coin: &str,
     sender: mpsc::Sender<QueuedMarketEvent>,
+    ready_sender: oneshot::Sender<u64>,
+    gap_sender: watch::Sender<u64>,
+    mut shutdown_receiver: watch::Receiver<Option<ShutdownReason>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = "wss://api.hyperliquid.xyz/ws";
     let coin = coin.to_ascii_uppercase();
+
+    let mut ready_sender = Some(ready_sender);
 
     // Fetch metadata once.
     let metadata = fetch_perp_metadata().await?;
@@ -93,16 +98,47 @@ pub async fn connect_websocket(
 
     // Reconnection loop.
     loop {
+        if shutdown_receiver.borrow().is_some() {
+            println!("WebSocket shutdown requested.");
+            return Ok(());
+        }
+
         println!("Connecting to Hyperliquid...");
 
-        let connection = connect_async(url).await;
+        let connection = tokio::select! {
+            result = connect_async(url) => result,
+
+            shutdown = shutdown_receiver.changed() => {
+                if shutdown.is_err() || shutdown_receiver.borrow().is_some() {
+                    println!("WebSocket shutdown requested during connection.");
+                    return Ok(());
+                }
+
+                continue;
+            }
+        };
 
         let (mut ws_stream, response) = match connection {
             Ok(connection) => connection,
+
             Err(error) => {
                 eprintln!("Connection failed: {error}");
 
-                tokio::time::sleep(retry_delay).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(retry_delay) => {}
+
+                    shutdown = shutdown_receiver.changed() => {
+                      if shutdown.is_err() {
+                          println!("Shutdown sender dropped. Stopping WebSocket.");
+                          return Ok(());
+                      }
+
+                      if let Some(reason) = *shutdown_receiver.borrow_and_update() {
+                          println!("WebSocket shutdown requested: {:?}", reason);
+                          return Ok(());
+                      }
+                    }
+                }
 
                 retry_delay = (retry_delay * 2).min(max_retry_delay);
 
@@ -137,23 +173,47 @@ pub async fn connect_websocket(
             }),
         ];
 
-        let mut subscription_failed = false;
-
-        for subscription in subscriptions {
-            if let Err(error) = ws_stream
-                .send(Message::Text(subscription.to_string().into()))
-                .await
-            {
-                eprintln!("Subscription failed: {error}");
-                subscription_failed = true;
-                break;
+        let subscription_result = async {
+            for subscription in subscriptions {
+                ws_stream
+                    .send(Message::Text(subscription.to_string().into()))
+                    .await?;
             }
+
+            Ok::<(), tokio_tungstenite::tungstenite::Error>(())
+        }
+        .await;
+
+        if let Err(error) = subscription_result {
+            eprintln!("Subscription failed: {error}");
+
+            tokio::select! {
+                _ = tokio::time::sleep(retry_delay) => {}
+
+                shutdown = shutdown_receiver.changed() => {
+                    if shutdown.is_err() || shutdown_receiver.borrow().is_some() {
+                        println!("WebSocket shutdown requested during reconnect delay.");
+                        return Ok(());
+                    }
+                }
+            }
+
+            retry_delay = (retry_delay * 2).min(max_retry_delay);
+
+            continue;
         }
 
-        if subscription_failed {
-            tokio::time::sleep(retry_delay).await;
-            retry_delay = (retry_delay * 2).min(max_retry_delay);
-            continue;
+        if let Some(ready) = ready_sender.take() {
+            let ready_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| {
+                    std::io::Error::other(format!("System clock is before Unix epoch: {error}"))
+                })?
+                .as_millis() as u64;
+
+            let _ = ready.send(ready_at);
+
+            println!("Initial WebSocket subscriptions sent.");
         }
 
         let (mut ws_sender, mut ws_receiver) = ws_stream.split();
@@ -173,12 +233,19 @@ pub async fn connect_websocket(
                 break;
             }
 
-            // Take snapshots of the heartbeat timing state.
             let next_ping_at = heartbeat.next_ping_at();
             let ping_due = heartbeat.should_send_ping(now);
             let pong_deadline = heartbeat.pong_deadline();
 
             tokio::select! {
+              shutdown = shutdown_receiver.changed() => {
+                if shutdown.is_err() || shutdown_receiver.borrow().is_some() {
+                  println!("Shutdown requested. Stopping WebSocket.");
+                  return Ok(());
+                }
+
+                continue;
+              }
               // Wait until the next ping is due.
               _ = tokio::time::sleep_until(next_ping_at), if ping_due => {
                 let ping = serde_json::json!({
@@ -193,7 +260,6 @@ pub async fn connect_websocket(
                   break;
                 }
 
-                // Start the acknowledgement deadline after sending.
                 heartbeat.mark_ping_sent(
                   tokio::time::Instant::now()
                 );
@@ -251,28 +317,56 @@ pub async fn connect_websocket(
                       }
                     }
 
-                   match parse_market_events(&text, &precision) {
+                    match parse_market_events(&text, &precision) {
                       Ok(events) => {
+                        let mut overloaded = false;
+
                         for event in events {
-                          let permit = match sender.reserve().await {
-                            Ok(permit) => permit,
-                            Err(_) => {
+                          let queued_event = QueuedMarketEvent {
+                            event,
+                            enqueued_at: Instant::now(),
+                          };
+
+                          match sender.try_send(queued_event) {
+                            Ok(()) => {}
+
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                              eprintln!(
+                                "Market event queue is full. Market data gap detected."
+                              );
+
+                              gap_sender.send_modify(|epoch| {
+                                *epoch = epoch.wrapping_add(1);
+                              });
+
+                              overloaded = true;
+                              break;
+                            }
+
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
                               println!("Market data receiver closed.");
                               return Ok(());
                             }
-                          };
+                          }
+                        }
 
-                          permit.send(QueuedMarketEvent {
-                            event,
-                            enqueued_at: Instant::now(),
-                          });
+                        if overloaded {
+                          // Do not reconnect and continue with an incomplete
+                          // market-data history. Stop this task instead.
+                          eprintln!(
+                            "Stopping WebSocket after market data overflow."
+                          );
+
+                          return Ok(());
                         }
 
                         retry_delay = std::time::Duration::from_secs(1);
                       }
 
                       Err(error) => {
-                        eprintln!("Failed to process market data: {error}");
+                        eprintln!(
+                          "Failed to process market data: {error}"
+                        );
                       }
                     }
                   }
@@ -298,14 +392,23 @@ pub async fn connect_websocket(
             }
         }
 
-        drop(ws_receiver);
-
         println!(
             "WebSocket disconnected. Reconnecting in {:?}...",
             retry_delay
         );
 
-        tokio::time::sleep(retry_delay).await;
+        tokio::select! {
+            _ = tokio::time::sleep(retry_delay) => {}
+
+            shutdown = shutdown_receiver.changed() => {
+              if shutdown.is_err() || shutdown_receiver.borrow().is_some() {
+                println!("Shutdown requested. Stopping WebSocket.");
+                return Ok(());
+              }
+
+              continue;
+            }
+        }
 
         retry_delay = (retry_delay * 2).min(max_retry_delay);
     }
